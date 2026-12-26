@@ -741,7 +741,11 @@ async function fetchJson(url, opts) {
 }
 
 function fmtJson(obj) {
-  return JSON.stringify(obj, null, 2);
+  const raw = JSON.stringify(obj, null, 2);
+  if (raw && raw.length > 65536) {
+    return raw.slice(0, 65536) + `\n\n... [truncated — ${(raw.length / 1024).toFixed(1)} KB total]`;
+  }
+  return raw;
 }
 
 function fmtUsd(v) {
