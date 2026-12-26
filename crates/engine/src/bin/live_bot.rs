@@ -328,6 +328,45 @@ fn should_block_opening_climax_exhaustion(snapshot: &tr_engine::BotSnapshot) -> 
         .is_some_and(|r| r.climax_exhaustion)
 }
 
+/// Loads `jepa_regime_playbook.json` from `config_root` (falling back to
+/// `tr_data::runtime_dir()`).
+fn load_active_jepa_playbook(
+    config_root: &std::path::Path,
+) -> Option<tr_engine::jepa_playbook::JepaRegimePlaybook> {
+    let config_path = config_root.join("jepa_regime_playbook.json");
+    let path = if config_path.exists() {
+        config_path
+    } else {
+        tr_data::runtime_dir().join("jepa_regime_playbook.json")
+    };
+    tr_engine::jepa_playbook::load_jepa_regime_playbook(&path)
+}
+
+/// Defense-in-depth JEPA playbook `STAND_DOWN` gate for `live_bot`: returns
+/// `Some(regime)` when an opening/flip-open/scale-in order (`!reduce_only`)
+/// must be blocked because the loaded playbook recommends `STAND_DOWN` for
+/// the current JEPA regime and matches `snap.active_interval` (or has
+/// `interval_minutes == 0`). Reduce-only closes are NEVER blocked.
+fn should_block_opening_playbook_stand_down(
+    reduce_only: bool,
+    snap: &tr_engine::BotSnapshot,
+    playbook: Option<&tr_engine::jepa_playbook::JepaRegimePlaybook>,
+) -> Option<String> {
+    if reduce_only {
+        return None;
+    }
+    let playbook = playbook?;
+    if playbook.interval_minutes != 0 && playbook.interval_minutes != snap.active_interval {
+        return None;
+    }
+    let regime = snap.jepa_regime.as_ref()?.regime.as_str();
+    if playbook.is_stand_down(regime) {
+        Some(regime.to_string())
+    } else {
+        None
+    }
+}
+
 fn desired_position_from_snapshot(snap: &tr_engine::BotSnapshot) -> Result<Option<(bool, f64, f64)>, String> {
     let Some(pos) = snap.positions.get(BYBIT_SYMBOL).filter(|p| p.qty > 0.0) else {
         return Ok(None);
@@ -736,6 +775,8 @@ async fn sync_and_reconcile_once(
         }
     };
 
+    let jepa_playbook = load_active_jepa_playbook(config_root);
+
     match (desired, live_pos) {
         (None, Some((live_is_long, live_qty, _))) if round_btc_qty(live_qty) >= 0.001 => {
             let _ = execute_or_dry_run_order(
@@ -799,6 +840,23 @@ async fn sync_and_reconcile_once(
                         "reason": "STRATEGY_ENTRY",
                         "want_qty": want_qty,
                         "jepa_regime": snap.jepa_regime.as_ref().map(|r| r.regime.as_str()),
+                    }),
+                );
+                return;
+            }
+            if let Some(regime) = should_block_opening_playbook_stand_down(
+                false,
+                &snap,
+                jepa_playbook.as_ref(),
+            ) {
+                eprintln!("[live_bot BLOCKED_PLAYBOOK_STAND_DOWN] Refused STRATEGY_ENTRY in STAND_DOWN regime ({regime})");
+                append_audit_event(
+                    config_root,
+                    "BLOCKED_PLAYBOOK_STAND_DOWN",
+                    serde_json::json!({
+                        "reason": "STRATEGY_ENTRY",
+                        "want_qty": want_qty,
+                        "jepa_regime": regime,
                     }),
                 );
                 return;
@@ -953,6 +1011,23 @@ async fn sync_and_reconcile_once(
                     );
                     return;
                 }
+                if let Some(regime) = should_block_opening_playbook_stand_down(
+                    false,
+                    &snap,
+                    jepa_playbook.as_ref(),
+                ) {
+                    eprintln!("[live_bot BLOCKED_PLAYBOOK_STAND_DOWN] Refused STRATEGY_FLIP_OPEN in STAND_DOWN regime ({regime})");
+                    append_audit_event(
+                        config_root,
+                        "BLOCKED_PLAYBOOK_STAND_DOWN",
+                        serde_json::json!({
+                            "reason": "STRATEGY_FLIP_OPEN",
+                            "want_qty": want_qty,
+                            "jepa_regime": regime,
+                        }),
+                    );
+                    return;
+                }
                 let target_qty = compute_live_target_qty(
                     wallet_balance,
                     leverage,
@@ -1074,6 +1149,22 @@ async fn sync_and_reconcile_once(
                                     "reason": "STRATEGY_SCALE_IN",
                                     "delta_btc": (delta_lots as f64) / 1000.0,
                                     "jepa_regime": snap.jepa_regime.as_ref().map(|r| r.regime.as_str()),
+                                }),
+                            );
+                            false
+                        } else if let Some(regime) = should_block_opening_playbook_stand_down(
+                            false,
+                            &snap,
+                            jepa_playbook.as_ref(),
+                        ) {
+                            eprintln!("[live_bot BLOCKED_PLAYBOOK_STAND_DOWN] Refused STRATEGY_SCALE_IN in STAND_DOWN regime ({regime})");
+                            append_audit_event(
+                                config_root,
+                                "BLOCKED_PLAYBOOK_STAND_DOWN",
+                                serde_json::json!({
+                                    "reason": "STRATEGY_SCALE_IN",
+                                    "delta_btc": (delta_lots as f64) / 1000.0,
+                                    "jepa_regime": regime,
                                 }),
                             );
                             false
@@ -1732,6 +1823,66 @@ mod tests {
             ..Default::default()
         });
         assert!(should_block_opening_climax_exhaustion(&snap));
+    }
+
+    #[test]
+    fn live_bot_playbook_stand_down_blocks_opening_but_allows_reduce_only() {
+        let mut snap = make_snapshot_with_position(TradeDirection::Long, 0.01);
+        snap.active_interval = 30;
+        snap.jepa_regime = Some(tr_engine::jepa_regime::JepaRegimeSnapshot {
+            regime: "High-Vol Chop".to_string(),
+            ..Default::default()
+        });
+
+        let stand_down_entry = tr_engine::jepa_playbook::RegimePlaybookEntry {
+            regime: "high_vol_chop".to_string(),
+            dynamics: Default::default(),
+            specialist: None,
+            recommended_action: "STAND_DOWN".to_string(),
+            best_params: None,
+        };
+
+        let matching_playbook = tr_engine::jepa_playbook::JepaRegimePlaybook {
+            interval_minutes: 30,
+            regimes: vec![stand_down_entry.clone()],
+            ..Default::default()
+        };
+        // Opening order in STAND_DOWN regime is blocked
+        assert_eq!(
+            should_block_opening_playbook_stand_down(false, &snap, Some(&matching_playbook)),
+            Some("High-Vol Chop".to_string())
+        );
+        // Reduce-only exit in STAND_DOWN regime is ALWAYS allowed
+        assert_eq!(
+            should_block_opening_playbook_stand_down(true, &snap, Some(&matching_playbook)),
+            None
+        );
+
+        // Mismatched interval playbook (e.g. 5m playbook vs 30m bot) does NOT block
+        let mismatched_playbook = tr_engine::jepa_playbook::JepaRegimePlaybook {
+            interval_minutes: 5,
+            regimes: vec![stand_down_entry.clone()],
+            ..Default::default()
+        };
+        assert_eq!(
+            should_block_opening_playbook_stand_down(false, &snap, Some(&mismatched_playbook)),
+            None
+        );
+
+        // Wildcard interval_minutes == 0 applies to any bot interval
+        let wildcard_playbook = tr_engine::jepa_playbook::JepaRegimePlaybook {
+            interval_minutes: 0,
+            regimes: vec![stand_down_entry],
+            ..Default::default()
+        };
+        assert_eq!(
+            should_block_opening_playbook_stand_down(false, &snap, Some(&wildcard_playbook)),
+            Some("High-Vol Chop".to_string())
+        );
+        assert_eq!(
+            should_block_opening_playbook_stand_down(true, &snap, Some(&wildcard_playbook)),
+            None
+        );
     }
 
     #[test]

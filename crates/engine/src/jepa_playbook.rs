@@ -287,6 +287,16 @@ fn score_trades_by_regime(
         return acc;
     }
 
+    let bar_step = tags
+        .windows(2)
+        .filter_map(|w| {
+            let d = (w[1].ts - w[0].ts).abs();
+            (d > 0).then_some(d)
+        })
+        .min()
+        .unwrap_or(1800);
+    let max_gap = bar_step.saturating_mul(2);
+
     for trade in trades {
         let entry_ts = parse_trade_ts(&trade.entry_time);
         if entry_ts <= 0 {
@@ -295,7 +305,11 @@ fn score_trades_by_regime(
         let tag_opt = ts_to_idx
             .get(&entry_ts)
             .and_then(|&idx| tags.get(idx))
-            .or_else(|| tags.iter().min_by_key(|t| (t.ts - entry_ts).abs()));
+            .or_else(|| {
+                tags.iter()
+                    .min_by_key(|t| (t.ts - entry_ts).abs())
+                    .filter(|t| (t.ts - entry_ts).abs() <= max_gap)
+            });
         if let Some(tag) = tag_opt {
             let entry = acc.entry(tag.regime).or_insert((0, 0, 0.0, 0.0, 0.0));
             entry.0 += 1;
@@ -333,7 +347,8 @@ fn build_playbook_from_tags(
         ts_to_idx.insert(tag.ts, idx);
     }
 
-    // Collect all candidate pools: combined_long_short + parameter_refinements + stages.
+    // Only pool combined LONG+SHORT candidates — never promote single-direction
+    // candidates (short_params: None) into jepa_regime_playbook.json.
     let mut candidates: Vec<(
         String,
         AlternativeGridParams,
@@ -350,24 +365,6 @@ fn build_playbook_from_tags(
             Some(cls.short_params.clone()),
             &cls.result.trades,
         ));
-    }
-    for cand in &report.parameter_refinements {
-        candidates.push((
-            cand.candidate_id.clone(),
-            cand.params.clone(),
-            None,
-            &cand.result.trades,
-        ));
-    }
-    for stage in &report.stages {
-        for cand in &stage.candidates {
-            candidates.push((
-                cand.candidate_id.clone(),
-                cand.params.clone(),
-                None,
-                &cand.result.trades,
-            ));
-        }
     }
 
     let mut best_by_regime: HashMap<

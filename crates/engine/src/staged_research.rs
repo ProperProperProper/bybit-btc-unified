@@ -2600,8 +2600,19 @@ pub fn jepa_risk_profile(
         return Err("cannot build risk profile from empty candles".into());
     }
     let last_ts = candles.last().map(|b| b.ts).unwrap_or(0);
+    let step_secs = candles
+        .windows(2)
+        .map(|w| w[1].ts - w[0].ts)
+        .find(|&d| d > 0)
+        .unwrap_or(1800);
+    let tf_key = match step_secs {
+        s if s <= 300 => "5m",
+        s if s <= 900 => "15m",
+        _ => "30m",
+    };
+
     let tags = crate::jepa_analyzer::tag_candles_jepa(candles);
-    let (det_risk, regime) = if let Some(last) = tags.last() {
+    let (base_det_risk, regime) = if let Some(last) = tags.last() {
         let risk = (last.atr_pct * 20.0 + last.prediction_error * 0.15).clamp(0.0, 1.0);
         let mapped = match last.regime {
             crate::jepa_analyzer::JepaRegime::TrendingUp
@@ -2614,6 +2625,27 @@ pub fn jepa_risk_profile(
         (0.0, MarketRegime::Unknown)
     };
 
+    let rust_jepa_outputs = crate::rust_jepa::RustJepaModel::fit_and_evaluate(
+        candles,
+        crate::rust_jepa::RustJepaConfig::default(),
+    );
+    let det_risk = if let Some(last_rj) = rust_jepa_outputs.last() {
+        let rj_unc = if last_rj.uncertainty.is_finite() {
+            last_rj.uncertainty.clamp(0.0, 1.0)
+        } else {
+            0.5
+        };
+        let rj_err = if last_rj.prediction_error.is_finite() {
+            (1.0 - (-last_rj.prediction_error.max(0.0)).exp()).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        let rust_risk = (0.70 * rj_unc + 0.30 * rj_err).clamp(0.0, 1.0);
+        (0.55 * base_det_risk + 0.45 * rust_risk).clamp(0.0, 1.0)
+    } else {
+        base_det_risk
+    };
+
     if let Some(root) = config_root {
         let cap_path = root.join("neural_jepa_capability.json");
         if let Ok(raw) = std::fs::read_to_string(&cap_path)
@@ -2622,31 +2654,81 @@ pub fn jepa_risk_profile(
             let schema_ok = val.get("schema_version").and_then(|v| v.as_str())
                 == Some("neural-jepa-capability-v1");
             let available_ts = val.get("available_ts").and_then(|v| v.as_i64());
-            let decision_ts = val.get("decision_ts").and_then(|v| v.as_i64());
+            let tf_cap = val.pointer(&format!("/timeframe_capabilities/{tf_key}"));
+            let decision_ts = tf_cap
+                .and_then(|c| c.get("decision_ts"))
+                .and_then(|v| v.as_i64())
+                .or_else(|| val.get("decision_ts").and_then(|v| v.as_i64()));
             let causal_ok = available_ts.is_some_and(|ts| ts <= last_ts)
                 && decision_ts.is_some_and(|ts| ts <= last_ts);
             if schema_ok && causal_ok {
-                let unc_vals: Vec<f64> = val
-                    .pointer("/capabilities/uncertainty")
-                    .and_then(|v| v.as_array())
-                    .map(|arr| {
-                        arr.iter()
-                            .filter_map(|x| x.as_f64())
+                let cap_obj = tf_cap.or_else(|| val.get("capabilities"));
+                if let Some(cap) = cap_obj {
+                    let unc_vals: Vec<f64> = cap
+                        .get("uncertainty")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .filter_map(|x| x.as_f64())
+                                .filter(|x| x.is_finite())
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let drawdown = cap
+                        .pointer("/counterfactual/drawdown")
+                        .and_then(|v| v.as_f64())
+                        .filter(|x| x.is_finite());
+                    if !unc_vals.is_empty()
+                        && let Some(dd) = drawdown
+                    {
+                        let unc_mean = unc_vals.iter().sum::<f64>() / unc_vals.len() as f64;
+                        let continuation_risk = cap
+                            .get("candle_continuation_prob")
+                            .and_then(|v| v.as_f64())
                             .filter(|x| x.is_finite())
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let drawdown = val
-                    .pointer("/capabilities/counterfactual/drawdown")
-                    .and_then(|v| v.as_f64())
-                    .filter(|x| x.is_finite());
-                if !unc_vals.is_empty()
-                    && let Some(dd) = drawdown
-                {
-                    let unc_mean = unc_vals.iter().sum::<f64>() / unc_vals.len() as f64;
-                    let neural_risk = (unc_mean + dd).clamp(0.0, 1.0);
-                    let blended = (0.65 * det_risk + 0.35 * neural_risk).clamp(0.0, 1.0);
-                    return Ok((blended, regime, true));
+                            .map(|p| (1.0 - p.clamp(0.0, 1.0)) * 0.15)
+                            .unwrap_or(0.0);
+                        let (chop_risk, effective_regime) =
+                            if let Some(probs) = cap.get("regime_4_probs") {
+                                let up = probs
+                                    .get("TrendingUp")
+                                    .and_then(|v| v.as_f64())
+                                    .filter(|x| x.is_finite())
+                                    .unwrap_or(0.0);
+                                let down = probs
+                                    .get("TrendingDown")
+                                    .and_then(|v| v.as_f64())
+                                    .filter(|x| x.is_finite())
+                                    .unwrap_or(0.0);
+                                let mr = probs
+                                    .get("MeanReverting")
+                                    .and_then(|v| v.as_f64())
+                                    .filter(|x| x.is_finite())
+                                    .unwrap_or(0.0);
+                                let chop = probs
+                                    .get("HighVolChop")
+                                    .and_then(|v| v.as_f64())
+                                    .filter(|x| x.is_finite())
+                                    .unwrap_or(0.0);
+                                let neural_regime = if chop >= mr && chop >= (up + down) && chop > 0.0
+                                {
+                                    MarketRegime::Chop
+                                } else if mr >= (up + down) && mr > 0.0 {
+                                    MarketRegime::Compression
+                                } else if (up + down) > 0.0 {
+                                    MarketRegime::Trend
+                                } else {
+                                    regime
+                                };
+                                (chop.clamp(0.0, 1.0) * 0.20, neural_regime)
+                            } else {
+                                (0.0, regime)
+                            };
+                        let neural_risk =
+                            (unc_mean + dd + continuation_risk + chop_risk).clamp(0.0, 1.0);
+                        let blended = (0.65 * det_risk + 0.35 * neural_risk).clamp(0.0, 1.0);
+                        return Ok((blended, effective_regime, true));
+                    }
                 }
             }
         }

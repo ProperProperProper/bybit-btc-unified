@@ -915,6 +915,9 @@ impl PaperTradingBot {
             }
         }
         let playbook = self.cached_jepa_playbook.as_ref()?;
+        if playbook.interval_minutes != 0 && playbook.interval_minutes != self.active_interval {
+            return None;
+        }
         if playbook.is_stand_down(regime) {
             Some(regime.to_string())
         } else {

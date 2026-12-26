@@ -1,10 +1,12 @@
 //! Lightweight JEPA latent regime & anomaly analyzer for BTCUSDT candles
 //! and winning backtest candidates, with persistent strategy bag storage.
 
-use crate::alternative_grid::AlternativeGridParams;
+use crate::alternative_grid::{
+    AlternativeGridParams, GridConstruction, GridExitFamily, RatchetMode,
+};
 use crate::staged_research::StagedCandidateReport;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::path::Path;
 use tr_core::Bar;
@@ -106,6 +108,8 @@ pub struct LearnedStrategyEntry {
     pub max_drawdown: f64,
     pub improvement: Option<LearnedImprovement>,
     pub params: AlternativeGridParams,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_params: Option<AlternativeGridParams>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -142,7 +146,9 @@ pub fn tag_candles_jepa(candles: &[Bar]) -> Vec<JepaBarTag> {
     let mut atr = (first_high - first_low).abs().max(1e-6);
     let mut predicted_return = 0.0_f64;
 
-    let mut sorted_atr_pcts = Vec::with_capacity(n);
+    const MEDIAN_WINDOW: usize = 256;
+    let mut atr_window: VecDeque<f64> = VecDeque::with_capacity(MEDIAN_WINDOW);
+    let mut sorted_atr_pcts: Vec<f64> = Vec::with_capacity(MEDIAN_WINDOW);
     let mut tags = Vec::with_capacity(n);
     let trend_threshold = 0.0018;
 
@@ -175,6 +181,13 @@ pub fn tag_candles_jepa(candles: &[Bar]) -> Vec<JepaBarTag> {
             (atr * 13.0 + tr) / 14.0
         };
         let atr_pct = (atr / close.max(1e-6)).max(1e-6);
+        if atr_window.len() == MEDIAN_WINDOW
+            && let Some(oldest) = atr_window.pop_front()
+            && let Ok(old_pos) = sorted_atr_pcts.binary_search_by(|v: &f64| v.total_cmp(&oldest))
+        {
+            sorted_atr_pcts.remove(old_pos);
+        }
+        atr_window.push_back(atr_pct);
         let pos = sorted_atr_pcts
             .binary_search_by(|v: &f64| v.total_cmp(&atr_pct))
             .unwrap_or_else(|e| e);
@@ -189,7 +202,7 @@ pub fn tag_candles_jepa(candles: &[Bar]) -> Vec<JepaBarTag> {
         // Causal latent state update for next bar
         predicted_return = 0.7 * predicted_return + 0.3 * ema_slope.clamp(-0.05, 0.05);
 
-        // Strictly causal expanding median over atr_pct[..=i] (no lookahead).
+        // Strictly causal 256-bar rolling window median over atr_pct (no lookahead).
         let median_atr_pct = sorted_atr_pcts[sorted_atr_pcts.len() / 2];
         let high_vol_threshold = (median_atr_pct * 1.45).max(0.008);
 
@@ -271,6 +284,16 @@ pub fn analyze_winner_with_jepa(
     }
     let mut perf_map: HashMap<JepaRegime, Acc> = HashMap::new();
 
+    let bar_step = tags
+        .windows(2)
+        .filter_map(|w| {
+            let d = (w[1].ts - w[0].ts).abs();
+            (d > 0).then_some(d)
+        })
+        .min()
+        .unwrap_or(1800);
+    let max_gap = bar_step.saturating_mul(2);
+
     for trade in &winner.result.trades {
         let entry_ts = trade
             .entry_time
@@ -295,7 +318,11 @@ pub fn analyze_winner_with_jepa(
         let tag_opt = ts_to_idx
             .get(&entry_ts)
             .and_then(|&idx| tags.get(idx))
-            .or_else(|| tags.iter().min_by_key(|t| (t.ts - entry_ts).abs()));
+            .or_else(|| {
+                tags.iter()
+                    .min_by_key(|t| (t.ts - entry_ts).abs())
+                    .filter(|t| (t.ts - entry_ts).abs() <= max_gap)
+            });
         if let Some(tag) = tag_opt {
             let entry = perf_map.entry(tag.regime).or_default();
             entry.trades += 1;
@@ -329,12 +356,68 @@ pub fn analyze_winner_with_jepa(
         .min_by(|a, b| a.net_pnl.total_cmp(&b.net_pnl));
 
     let learned_improvement = worst_losing_regime.map(|worst| {
-        let stop_scale = if worst.regime == JepaRegime::HighVolChop.label() {
-            0.80
-        } else {
-            0.88
+        let is_chop = worst.regime == JepaRegime::HighVolChop.label();
+        let stop_scale = if is_chop { 0.80 } else { 0.88 };
+
+        let param_stop_pct = match winner.params.construction {
+            GridConstruction::Percentage { spacing_pct } if spacing_pct.is_finite() && spacing_pct > 0.0 => {
+                Some(spacing_pct)
+            }
+            GridConstruction::VolatilityAdaptive {
+                base_spacing_pct, ..
+            } if base_spacing_pct.is_finite() && base_spacing_pct > 0.0 => Some(base_spacing_pct),
+            _ => None,
         };
-        let base_stop = (0.015_f64 * stop_scale).max(0.004_f64);
+        let base_stop = (param_stop_pct.unwrap_or(0.015_f64) * stop_scale).max(0.004_f64);
+
+        let param_atr_mult = winner
+            .params
+            .exits
+            .iter()
+            .find_map(|exit| match *exit {
+                GridExitFamily::AtrTrailing { multiplier, .. }
+                | GridExitFamily::SupertrendTrail { multiplier, .. }
+                    if multiplier.is_finite() && multiplier > 0.0 =>
+                {
+                    Some(multiplier)
+                }
+                GridExitFamily::Ratchet {
+                    offset,
+                    mode: RatchetMode::Atr,
+                    ..
+                } if offset.is_finite() && offset > 0.0 => Some(offset),
+                _ => None,
+            })
+            .or_else(|| match winner.params.construction {
+                GridConstruction::AtrSpaced { multiplier, .. }
+                    if multiplier.is_finite() && multiplier > 0.0 =>
+                {
+                    Some(multiplier)
+                }
+                _ => None,
+            });
+        let suggested_atr_multiplier = param_atr_mult
+            .map(|m| {
+                if is_chop {
+                    (m * 1.15).clamp(0.5, 5.0)
+                } else {
+                    (m * 0.95).clamp(0.5, 5.0)
+                }
+            })
+            .unwrap_or(if is_chop { 2.25 } else { 1.75 });
+
+        let param_trailing_pct = winner.params.exits.iter().find_map(|exit| match *exit {
+            GridExitFamily::Ratchet {
+                offset,
+                mode: RatchetMode::Percentage,
+                ..
+            } if offset.is_finite() && offset > 0.0 => Some(offset),
+            _ => None,
+        });
+        let suggested_trailing_stop_pct = param_trailing_pct
+            .map(|t| (t * stop_scale).max(0.003))
+            .unwrap_or_else(|| (base_stop * 0.85).max(0.003));
+
         LearnedImprovement {
             target_regime: worst.regime.clone(),
             reason: format!(
@@ -342,12 +425,8 @@ pub fn analyze_winner_with_jepa(
                 worst.regime, worst.net_pnl, worst.trade_count, worst.win_rate_pct
             ),
             suggested_stop_loss_pct: base_stop,
-            suggested_atr_multiplier: if worst.regime == JepaRegime::HighVolChop.label() {
-                2.25
-            } else {
-                1.75
-            },
-            suggested_trailing_stop_pct: (base_stop * 0.85).max(0.003),
+            suggested_atr_multiplier,
+            suggested_trailing_stop_pct,
         }
     });
 
@@ -410,8 +489,8 @@ pub fn update_strategy_bag(
         .map(|i| i.target_regime.as_str())
         .unwrap_or("none");
     let strategy_hash = format!(
-        "{}:{}:{}",
-        winner.strategy_spec_hash, winner.candidate_id, target_regime
+        "{}:{}:{}:{}",
+        winner.strategy_spec_hash, winner.candidate_id, winner.result.interval, target_regime
     );
 
     if bag.entries.len() >= MAX_STRATEGY_BAG_ENTRIES
@@ -439,6 +518,7 @@ pub fn update_strategy_bag(
         max_drawdown: winner.result.max_drawdown,
         improvement: analysis.learned_improvement.clone(),
         params: winner.params.clone(),
+        short_params: None,
     };
 
     bag.entries.retain(|e| e.strategy_hash != strategy_hash);

@@ -658,9 +658,13 @@ def prepare_timeframe_samples(
     )
 
     end_indices = list(range(end_start, end_stop))
+    purge_gap = seq_len + max_h
     train_n = max(8, sum(1 for idx in end_indices if idx + max_h < split_idx))
-    if train_n >= n_samples - 4:
-        train_n = n_samples - 4
+    if train_n + purge_gap >= n_samples - 4:
+        train_n = n_samples - purge_gap - 4
+    if train_n < 8:
+        return None
+    val_start = train_n + purge_gap
 
     return {
         "tf": tf,
@@ -669,7 +673,7 @@ def prepare_timeframe_samples(
         "latest_window": windows[-1:],  # (1, seq_len, 16)
         "total_bars": len(feat_rows),
         "train_n": train_n,
-        "val_n": n_samples - train_n,
+        "val_n": n_samples - val_start,
         "train": {
             "x": x_t[:train_n],
             "x_future": [xf[:train_n] for xf in x_future],
@@ -680,13 +684,13 @@ def prepare_timeframe_samples(
             "cf": cf_target[:train_n],
         },
         "val": {
-            "x": x_t[train_n:],
-            "x_future": [xf[train_n:] for xf in x_future],
-            "tf_id": tf_ids[train_n:],
-            "reg4": y_reg4[train_n:],
-            "reg3": y_reg3[train_n:],
-            "cont": y_cont[train_n:],
-            "cf": cf_target[train_n:],
+            "x": x_t[val_start:],
+            "x_future": [xf[val_start:] for xf in x_future],
+            "tf_id": tf_ids[val_start:],
+            "reg4": y_reg4[val_start:],
+            "reg3": y_reg3[val_start:],
+            "cont": y_cont[val_start:],
+            "cf": cf_target[val_start:],
         },
     }
 
@@ -927,7 +931,7 @@ def main() -> int:
                     for h_idx in range(len(HORIZONS))
                 ]
                 v_jepa = sum(
-                    F.smooth_l1_loss(zv_preds[h_idx], zv_tgts[h_idx])
+                    vicreg_loss(zv_preds[h_idx], zv_tgts[h_idx])[0]
                     for h_idx in range(len(HORIZONS))
                 ) / len(HORIZONS)
                 v_err = (

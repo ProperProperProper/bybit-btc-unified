@@ -426,11 +426,85 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
             Vec<TimeframeComparisonEntry>,
         )> {
             let bag = tr_engine::load_strategy_bag(&strategy_bag_path(&db));
-            let seed_winner = bag
+            let seed_winner_owned = bag
                 .entries
                 .iter()
-                .max_by(|a, b| a.total_return_pct.total_cmp(&b.total_return_pct))
-                .map(|e| &e.params);
+                .max_by(|a, b| {
+                    let score_a = a.total_return_pct / a.max_drawdown.abs().max(1.0);
+                    let score_b = b.total_return_pct / b.max_drawdown.abs().max(1.0);
+                    score_a.total_cmp(&score_b)
+                })
+                .map(|entry| {
+                    let mut params = entry.params.clone();
+                    if let Some(imp) = entry.improvement.as_ref() {
+                        if imp.suggested_stop_loss_pct.is_finite()
+                            && imp.suggested_stop_loss_pct > 0.0
+                        {
+                            let sl = imp.suggested_stop_loss_pct.clamp(0.002, 0.05);
+                            match &mut params.construction {
+                                tr_engine::alternative_grid::GridConstruction::Percentage {
+                                    spacing_pct,
+                                } => *spacing_pct = sl,
+                                tr_engine::alternative_grid::GridConstruction::VolatilityAdaptive {
+                                    base_spacing_pct,
+                                    ..
+                                } => *base_spacing_pct = sl,
+                                _ => {}
+                            }
+                        }
+                        if imp.suggested_atr_multiplier.is_finite()
+                            && imp.suggested_atr_multiplier > 0.0
+                        {
+                            let atr_m = imp.suggested_atr_multiplier.clamp(0.5, 5.0);
+                            if let tr_engine::alternative_grid::GridConstruction::AtrSpaced {
+                                multiplier,
+                                ..
+                            } = &mut params.construction
+                            {
+                                *multiplier = atr_m;
+                            }
+                            for exit in &mut params.exits {
+                                match exit {
+                                    tr_engine::alternative_grid::GridExitFamily::AtrTrailing {
+                                        multiplier,
+                                        ..
+                                    }
+                                    | tr_engine::alternative_grid::GridExitFamily::SupertrendTrail {
+                                        multiplier,
+                                        ..
+                                    } => *multiplier = atr_m,
+                                    tr_engine::alternative_grid::GridExitFamily::Ratchet {
+                                        offset,
+                                        mode: tr_engine::alternative_grid::RatchetMode::Atr,
+                                        ..
+                                    } => *offset = atr_m,
+                                    _ => {}
+                                }
+                            }
+                        }
+                        if imp.suggested_trailing_stop_pct.is_finite()
+                            && imp.suggested_trailing_stop_pct > 0.0
+                        {
+                            let trail = imp.suggested_trailing_stop_pct.clamp(0.002, 0.05);
+                            for exit in &mut params.exits {
+                                if let tr_engine::alternative_grid::GridExitFamily::Ratchet {
+                                    offset,
+                                    mode: tr_engine::alternative_grid::RatchetMode::Percentage,
+                                    ..
+                                } = exit
+                                {
+                                    *offset = trail;
+                                }
+                            }
+                        }
+                    }
+                    if params.validate_for_promotion().is_ok() {
+                        params
+                    } else {
+                        entry.params.clone()
+                    }
+                });
+            let seed_winner = seed_winner_owned.as_ref();
             let mut interval_results = Vec::new();
             for (tf, interval_minutes) in [
                 (tr_core::Timeframe::M5, 5usize),
@@ -606,11 +680,7 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                     let analysis =
                         tr_engine::analyze_winner_with_jepa(&id, &combined_candidate, &candles);
                     let bag_path = strategy_bag_path(&db);
-                    if let Ok(bag) =
-                        tr_engine::update_strategy_bag(&bag_path, &analysis, &combined_candidate)
-                    {
-                        bag_count = bag.entries.len();
-                    }
+                    bag_count = tr_engine::load_strategy_bag(&bag_path).entries.len();
                     let dominant_regime = analysis
                         .regime_counts
                         .iter()
