@@ -25,6 +25,7 @@ pub mod self_audit;
 pub mod signals;
 pub mod staged_research;
 pub mod storage;
+pub mod strategy_library;
 
 pub use alternative_grid::{
     ALT_GRID_ATR_MULTIPLIER_BOUNDS, ALT_GRID_ATR_PERIOD_BOUNDS, ALT_GRID_CONFIRMATION_BOUNDS,
@@ -101,6 +102,10 @@ pub use storage::{
     load_latest_unified_promoted, load_latest_unified_promoted_with_created_at,
     load_symbol_strategy, load_trading_system, load_unified_promoted_params, save_symbol_strategy,
     save_trading_system, symbol_slug,
+};
+pub use strategy_library::{
+    StrategyLibraryEntry, best_strategy_for_regime, init_strategy_library, list_strategies,
+    strategy_library_count, upsert_strategy,
 };
 
 #[cfg(test)]

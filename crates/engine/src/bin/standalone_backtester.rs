@@ -510,6 +510,60 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                     {
                         bag_count = bag.entries.len();
                     }
+                    let dominant_regime = analysis
+                        .regime_counts
+                        .iter()
+                        .max_by_key(|(_, count)| *count)
+                        .map(|(regime, _)| regime.clone())
+                        .unwrap_or_else(|| "All".to_string());
+                    let net_pnl: f64 = cls.result.trades.iter().map(|t| t.net_pnl).sum();
+                    let gross_profit: f64 = cls
+                        .result
+                        .trades
+                        .iter()
+                        .filter(|t| t.net_pnl > 0.0)
+                        .map(|t| t.net_pnl)
+                        .sum();
+                    let gross_loss: f64 = cls
+                        .result
+                        .trades
+                        .iter()
+                        .filter(|t| t.net_pnl < 0.0)
+                        .map(|t| t.net_pnl.abs())
+                        .sum();
+                    let profit_factor = if gross_loss > 0.0 {
+                        gross_profit / gross_loss
+                    } else if gross_profit > 0.0 {
+                        gross_profit
+                    } else {
+                        0.0
+                    };
+                    let score =
+                        cls.result.total_return_pct / (1.0 + cls.result.max_drawdown.abs());
+                    let now_iso = chrono::Utc::now().to_rfc3339();
+                    let lib_entry = tr_engine::StrategyLibraryEntry {
+                        id: combined_candidate.candidate_id.clone(),
+                        symbol: "BTCUSDT".to_string(),
+                        interval_minutes: report.window.interval_minutes as u32,
+                        direction: "combined".to_string(),
+                        regime: dominant_regime,
+                        entry_summary: format!("{:?}", combined_candidate.params.entries),
+                        exit_summary: format!("{:?}", combined_candidate.params.exits),
+                        net_pnl,
+                        profit_factor,
+                        win_rate: cls.result.win_rate,
+                        max_drawdown_pct: cls.result.max_drawdown,
+                        trade_count: cls.result.trades.len(),
+                        score,
+                        params_json: serde_json::to_string(&combined_candidate.params)
+                            .unwrap_or_else(|_| "{}".to_string()),
+                        source: "standalone_backtester".to_string(),
+                        created_at: now_iso.clone(),
+                        updated_at: now_iso,
+                    };
+                    if let Err(err) = tr_engine::upsert_strategy(&db, &lib_entry) {
+                        eprintln!("warning: failed to upsert strategy_library entry: {err}");
+                    }
                     jepa_analysis = Some(analysis);
                 }
                 let rust_jepa_outputs = tr_engine::RustJepaModel::fit_and_evaluate(
@@ -810,6 +864,42 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
         (Some("GET"), Some("/history")) => {
             let entries = load_history_entries(50);
             reply(stream, "200 OK", &entries)
+        }
+        (Some("GET"), Some(path)) if path == "/library" || path.starts_with("/library?") => {
+            let mut regime: Option<String> = None;
+            let mut limit: usize = 100;
+            if let Some((_, query)) = path.split_once('?') {
+                for pair in query.split('&') {
+                    if let Some((k, v)) = pair.split_once('=') {
+                        match k {
+                            "regime" if !v.is_empty() => {
+                                regime = Some(v.replace("%20", " ").replace('+', " "));
+                            }
+                            "limit" => {
+                                if let Ok(parsed) = v.parse::<usize>() {
+                                    limit = parsed.clamp(1, 500);
+                                }
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            match tr_engine::list_strategies(&db, regime.as_deref(), limit) {
+                Ok(entries) => reply(
+                    stream,
+                    "200 OK",
+                    &serde_json::json!({
+                        "count": entries.len(),
+                        "strategies": entries,
+                    }),
+                ),
+                Err(err) => reply(
+                    stream,
+                    "500 Internal Server Error",
+                    &serde_json::json!({ "error": err.to_string() }),
+                ),
+            }
         }
         (Some("GET"), Some("/playbook")) => {
             let s = state.lock().unwrap_or_else(|e| e.into_inner());

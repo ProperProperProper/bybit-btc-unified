@@ -232,6 +232,17 @@
   button.warn:hover { background: #92400e; }
   button.danger { background: #b91c1c; border-color: #991b1b; color: #fff; }
   button.danger:hover { background: #991b1b; }
+  select.filter-select {
+    background: var(--panel-2);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 7px 11px;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  select.filter-select:hover { border-color: #3b4c6b; }
 
   .kv-grid {
     display: grid;
@@ -438,6 +449,7 @@
   <button class="tab-btn" data-tab="paper">4. Paper Trader</button>
   <button class="tab-btn" data-tab="live">5. Live Trader</button>
   <button class="tab-btn" data-tab="docs">6. Research &amp; Docs</button>
+  <button class="tab-btn" data-tab="library">7. Strategy Library</button>
 </nav>
 
 <main>
@@ -656,6 +668,32 @@
       </div>
     </div>
   </section>
+
+  <!-- TAB 7: STRATEGY LIBRARY -->
+  <section class="tab-panel" id="tab-library">
+    <div class="toolbar">
+      <div class="btn-group" style="align-items:center;">
+        <label for="library-regime-filter" class="muted" style="font-weight:600;">Regime:</label>
+        <select id="library-regime-filter" class="filter-select" onchange="loadLibrary()">
+          <option value="">All Regimes</option>
+          <option value="Trending Up">Trending Up</option>
+          <option value="Trending Down">Trending Down</option>
+          <option value="Mean-Reverting">Mean-Reverting</option>
+          <option value="High-Vol Chop">High-Vol Chop</option>
+        </select>
+        <button onclick="loadLibrary()">&#x21bb; Refresh</button>
+      </div>
+      <span class="muted">Endpoint: GET /api/backtester/library</span>
+    </div>
+    <div class="kv-grid" id="library-summary"></div>
+    <div class="card">
+      <h3>
+        <span>Archived Combined Long + Short Strategies</span>
+        <span class="badge info">COMBINED L+S ONLY</span>
+      </h3>
+      <div class="table-wrap" id="library-table-wrap"><span class="muted">Loading strategy library...</span></div>
+    </div>
+  </section>
 </main>
 
 <div class="toast" id="toast"></div>
@@ -675,6 +713,7 @@ tabs.forEach(btn => {
     if (id === 'paper') loadPaper();
     if (id === 'live') loadLive();
     if (id === 'docs') loadDocs();
+    if (id === 'library') loadLibrary();
   });
 });
 
@@ -1273,6 +1312,118 @@ function renderMarkdown(md) {
   return html;
 }
 
+/* ==================== STRATEGY LIBRARY ==================== */
+async function loadLibrary() {
+  const filterEl = document.getElementById('library-regime-filter');
+  const regime = filterEl ? filterEl.value : '';
+  const url = regime
+    ? `/api/backtester/library?regime=${encodeURIComponent(regime)}&limit=100`
+    : '/api/backtester/library?limit=100';
+
+  const res = await fetchJson(url);
+  const wrap = document.getElementById('library-table-wrap');
+  const summaryEl = document.getElementById('library-summary');
+
+  if (!res.ok) {
+    const errMsg = res.data?.error || res.data?.detail || `HTTP ${res.status}`;
+    summaryEl.innerHTML = [
+      kvCard('Total Archived Strategies', '--'),
+      kvCard('Active Filter Count', '--'),
+      kvCard('Best Score', '--'),
+      kvCard('Best Net PnL', '--'),
+    ].join('');
+    wrap.innerHTML = `<div class="banner-err">Failed to load strategy library: ${escapeHtml(errMsg)}</div>`;
+    return;
+  }
+
+  const payload = res.data;
+  const rows = Array.isArray(payload)
+    ? payload
+    : (Array.isArray(payload?.strategies)
+      ? payload.strategies
+      : (Array.isArray(payload?.items) ? payload.items : []));
+
+  const totalArchived = payload?.total_count ?? payload?.total ?? payload?.total_archived ?? rows.length;
+  const activeCount = rows.length;
+
+  let bestScore = -Infinity;
+  let bestPnl = -Infinity;
+  for (const s of rows) {
+    const sc = Number(s.score ?? s.composite_score ?? s.fitness_score);
+    if (isFinite(sc) && sc > bestScore) bestScore = sc;
+    const pnl = Number(s.net_pnl ?? s.net_pnl_usd ?? s.pnl);
+    if (isFinite(pnl) && pnl > bestPnl) bestPnl = pnl;
+  }
+
+  summaryEl.innerHTML = [
+    kvCard('Total Archived Strategies', totalArchived),
+    kvCard('Active Filter Count', activeCount, regime ? 'info' : undefined),
+    kvCard('Best Score', isFinite(bestScore) ? fmtNum(bestScore, 2) : '--', isFinite(bestScore) ? 'purple' : undefined),
+    kvCard('Best Net PnL', isFinite(bestPnl) ? fmtUsd(bestPnl) : '--', isFinite(bestPnl) ? (bestPnl >= 0 ? 'ok' : 'err') : undefined),
+  ].join('');
+
+  if (rows.length === 0) {
+    wrap.innerHTML = `<div class="muted">No archived strategies found${regime ? ' for regime ' + escapeHtml(regime) : ''}.</div>`;
+    return;
+  }
+
+  let html = `<table class="data-table"><thead><tr>
+    <th>ID</th>
+    <th>Regime</th>
+    <th>TF</th>
+    <th>Direction</th>
+    <th class="num">Net PnL</th>
+    <th class="num">Win Rate</th>
+    <th class="num">PF</th>
+    <th class="num">Max DD</th>
+    <th class="num">Trades</th>
+    <th class="num">Score</th>
+    <th>Entry / Exit Math</th>
+    <th>Source</th>
+    <th>Updated</th>
+  </tr></thead><tbody>`;
+
+  for (const s of rows) {
+    const id = s.id ?? s.candidate_id ?? s.strategy_id ?? '--';
+    const reg = s.regime ?? s.jepa_regime ?? 'All';
+    const tf = s.timeframe ?? (s.interval_minutes != null ? `${s.interval_minutes}m` : (s.tf ?? '--'));
+    const pnl = Number(s.net_pnl ?? s.net_pnl_usd ?? s.pnl);
+    const pnlCls = isFinite(pnl) ? (pnl >= 0 ? 'pos' : 'neg') : '';
+    const wr = Number(s.win_rate ?? s.win_rate_pct);
+    const pf = Number(s.profit_factor ?? s.pf);
+    const dd = Number(s.max_drawdown_pct ?? s.max_dd_pct ?? s.max_drawdown ?? s.max_dd);
+    const trades = s.trade_count ?? s.trades ?? s.total_trades ?? '--';
+    const score = Number(s.score ?? s.composite_score ?? s.fitness_score);
+    const math = s.entry_exit_math
+      ?? s.math_summary
+      ?? s.description
+      ?? ((s.entry_math || s.exit_math) ? [s.entry_math, s.exit_math].filter(Boolean).join(' / ') : null)
+      ?? s.params_summary
+      ?? '--';
+    const source = s.source ?? s.origin ?? s.run_id ?? '--';
+    const updated = s.updated_at ?? s.updated ?? s.created_at ?? '--';
+
+    html += `<tr>
+      <td><strong>${escapeHtml(id)}</strong></td>
+      <td>${escapeHtml(reg)}</td>
+      <td>${escapeHtml(tf)}</td>
+      <td><span class="badge info">COMBINED</span></td>
+      <td class="num ${pnlCls}">${isFinite(pnl) ? fmtUsd(pnl) : '--'}</td>
+      <td class="num">${isFinite(wr) ? fmtNum(wr, 1) + '%' : '--'}</td>
+      <td class="num">${isFinite(pf) ? fmtNum(pf, 2) : '--'}</td>
+      <td class="num">${isFinite(dd) ? fmtNum(dd, 2) + '%' : '--'}</td>
+      <td class="num">${escapeHtml(trades)}</td>
+      <td class="num">${isFinite(score) ? fmtNum(score, 2) : '--'}</td>
+      <td style="max-width:340px;white-space:normal;word-break:break-word;">${escapeHtml(math)}</td>
+      <td>${escapeHtml(source)}</td>
+      <td>${escapeHtml(updated)}</td>
+    </tr>`;
+  }
+
+  html += '</tbody></table>';
+  wrap.innerHTML = html;
+}
+
 function refreshAll() {
   loadHealth();
   const active = document.querySelector('.tab-btn.active')?.dataset.tab;
@@ -1281,6 +1432,7 @@ function refreshAll() {
   if (active === 'paper') loadPaper();
   if (active === 'live') loadLive();
   if (active === 'docs') loadDocs();
+  if (active === 'library') loadLibrary();
 }
 
 loadHealth();

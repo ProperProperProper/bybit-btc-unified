@@ -427,6 +427,27 @@ async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u
                 } else if req.starts_with("POST /api/stop") {
                     runner.stop();
                     ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
+                } else if req.starts_with("GET /api/library") {
+                    let db_path = tr_data::runtime_dir().join("bars.sqlite3");
+                    let (status, body) =
+                        match tr_engine::strategy_library::list_strategies(&db_path, None, 100) {
+                            Ok(entries) => (
+                                "200 OK",
+                                serde_json::json!({
+                                    "count": entries.len(),
+                                    "strategies": entries,
+                                })
+                                .to_string(),
+                            ),
+                            Err(err) => (
+                                "500 Internal Server Error",
+                                serde_json::json!({
+                                    "error": err.to_string(),
+                                })
+                                .to_string(),
+                            ),
+                        };
+                    (status, "application/json", body)
                 } else if req.starts_with("GET /api/snapshot") || req.starts_with("GET /api/status")
                 {
                     let snap = runner.get_snapshot();

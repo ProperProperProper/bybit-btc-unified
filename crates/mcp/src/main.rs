@@ -258,8 +258,33 @@ impl McpServer {
                 self.http_get(&format!("{}/analysis", self.config.backtester_url))
                     .await
             }
+            "get_strategy_library" => self.tool_get_strategy_library(args).await,
             unknown => tool_error(format!("Unknown tool: {unknown}")),
         }
+    }
+
+    async fn tool_get_strategy_library(&self, args: &Value) -> Value {
+        let mut params = Vec::new();
+        if let Some(regime) = args
+            .get("regime")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let encoded = regime.replace(' ', "%20");
+            params.push(format!("regime={encoded}"));
+        }
+        if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
+            params.push(format!("limit={limit}"));
+        }
+
+        let mut url = format!("{}/library", self.config.backtester_url);
+        if !params.is_empty() {
+            url.push('?');
+            url.push_str(&params.join("&"));
+        }
+
+        self.http_get(&url).await
     }
 
     async fn tool_get_system_health(&self) -> Value {
@@ -483,6 +508,25 @@ fn tool_definitions() -> Value {
                 "properties": {},
                 "additionalProperties": false
             }
+        },
+        {
+            "name": "get_strategy_library",
+            "description": "Queries the unified SQLite Strategy Library (GET /library on Backtester) of archived combined LONG+SHORT math strategies, optionally filtered by JEPA regime.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "regime": {
+                        "type": "string",
+                        "description": "Optional JEPA regime filter (e.g. \"Trending Up\", \"Trending Down\", \"Mean-Reverting\", \"High-Vol Chop\")."
+                    },
+                    "limit": {
+                        "type": "integer",
+                        "default": 50,
+                        "description": "Maximum number of archived strategies to return (default 50)."
+                    }
+                },
+                "additionalProperties": false
+            }
         }
     ])
 }
@@ -576,6 +620,7 @@ mod tests {
             "trigger_backtest",
             "get_jepa_playbook",
             "get_jepa_analysis",
+            "get_strategy_library",
         ];
         assert_eq!(names.len(), expected.len());
         for name in expected {

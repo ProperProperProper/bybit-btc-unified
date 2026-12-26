@@ -1323,6 +1323,29 @@ fn spawn_web_gui(
                             serde_json::json!({"ok": false, "error": err}).to_string(),
                         ),
                     }
+                } else if first_line.starts_with("GET /api/library ")
+                    || first_line.starts_with("GET /api/library?")
+                {
+                    let db_path = tr_data::runtime_dir().join("bars.sqlite3");
+                    match tr_engine::strategy_library::list_strategies(&db_path, None, 100) {
+                        Ok(entries) => (
+                            "200 OK",
+                            "application/json",
+                            serde_json::json!({
+                                "count": entries.len(),
+                                "strategies": entries,
+                            })
+                            .to_string(),
+                        ),
+                        Err(err) => (
+                            "500 Internal Server Error",
+                            "application/json",
+                            serde_json::json!({
+                                "error": err.to_string(),
+                            })
+                            .to_string(),
+                        ),
+                    }
                 } else if first_line.starts_with("GET /api/snapshot ")
                     || first_line.starts_with("GET /api/status ")
                 {
