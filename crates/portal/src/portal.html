@@ -1,0 +1,792 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Bybit BTC Unified — Command Portal</title>
+<style>
+  :root {
+    --bg: #0b0f17;
+    --panel: #111827;
+    --panel-2: #161f32;
+    --border: #243047;
+    --text: #e5edf7;
+    --muted: #8b9bb4;
+    --accent: #38bdf8;
+    --green: #22c55e;
+    --amber: #f59e0b;
+    --red: #ef4444;
+    --purple: #a78bfa;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--sans);
+    font-size: 14px;
+    line-height: 1.5;
+  }
+  header {
+    position: sticky;
+    top: 0;
+    z-index: 50;
+    background: rgba(11, 15, 23, 0.92);
+    backdrop-filter: blur(10px);
+    border-bottom: 1px solid var(--border);
+    padding: 12px 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    font-size: 15px;
+  }
+  .brand-badge {
+    background: linear-gradient(135deg, #0284c7, #7c3aed);
+    color: #fff;
+    padding: 3px 8px;
+    border-radius: 6px;
+    font-size: 11px;
+    font-family: var(--mono);
+  }
+  .pills {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 11px;
+    border-radius: 999px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    font-size: 12px;
+    font-family: var(--mono);
+  }
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--muted);
+  }
+  .dot.ok { background: var(--green); box-shadow: 0 0 8px var(--green); }
+  .dot.err { background: var(--red); box-shadow: 0 0 8px var(--red); }
+  .dot.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber); }
+
+  nav.tabs {
+    display: flex;
+    gap: 4px;
+    padding: 10px 20px 0;
+    border-bottom: 1px solid var(--border);
+    background: var(--panel);
+    overflow-x: auto;
+  }
+  .tab-btn {
+    background: transparent;
+    border: none;
+    border-bottom: 2px solid transparent;
+    color: var(--muted);
+    padding: 10px 16px;
+    cursor: pointer;
+    font-size: 13px;
+    font-weight: 600;
+    white-space: nowrap;
+    transition: color 0.15s, border-color 0.15s;
+  }
+  .tab-btn:hover { color: var(--text); }
+  .tab-btn.active {
+    color: var(--accent);
+    border-bottom-color: var(--accent);
+  }
+
+  main {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 20px;
+  }
+  .tab-panel { display: none; }
+  .tab-panel.active { display: block; }
+
+  .grid {
+    display: grid;
+    gap: 16px;
+  }
+  .grid-2 { grid-template-columns: repeat(auto-fit, minmax(360px, 1fr)); }
+  .grid-3 { grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+  .grid-4 { grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
+
+  .card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 16px;
+  }
+  .card h2, .card h3 {
+    margin: 0 0 12px;
+    font-size: 14px;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    color: var(--muted);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .pipeline {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+    gap: 12px;
+    align-items: stretch;
+  }
+  .stage {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 14px;
+    position: relative;
+  }
+  .stage-num {
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--accent);
+    margin-bottom: 4px;
+  }
+  .stage-title {
+    font-weight: 700;
+    font-size: 15px;
+    margin-bottom: 6px;
+  }
+  .stage-desc {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .invariant {
+    background: var(--panel-2);
+    border-left: 3px solid var(--amber);
+    border-radius: 8px;
+    padding: 12px;
+  }
+  .invariant.green { border-left-color: var(--green); }
+  .invariant.red { border-left-color: var(--red); }
+  .invariant.purple { border-left-color: var(--purple); }
+  .invariant-title {
+    font-weight: 700;
+    font-size: 13px;
+    margin-bottom: 4px;
+  }
+  .invariant-desc {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  .toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    margin-bottom: 16px;
+  }
+  .btn-group {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  button, a.btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 13px;
+    border-radius: 8px;
+    border: 1px solid var(--border);
+    background: var(--panel-2);
+    color: var(--text);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: none;
+    transition: background 0.15s, border-color 0.15s;
+  }
+  button:hover, a.btn:hover { background: #1e293b; border-color: #3b4c6b; }
+  button.primary { background: #0284c7; border-color: #0369a1; color: #fff; }
+  button.primary:hover { background: #0369a1; }
+  button.success { background: #15803d; border-color: #166534; color: #fff; }
+  button.success:hover { background: #166534; }
+  button.warn { background: #b45309; border-color: #92400e; color: #fff; }
+  button.warn:hover { background: #92400e; }
+  button.danger { background: #b91c1c; border-color: #991b1b; color: #fff; }
+  button.danger:hover { background: #991b1b; }
+
+  .kv-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+  }
+  .kv {
+    background: var(--panel-2);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 10px 12px;
+  }
+  .kv-label {
+    font-size: 11px;
+    color: var(--muted);
+    text-transform: uppercase;
+    letter-spacing: 0.05em;
+  }
+  .kv-val {
+    font-family: var(--mono);
+    font-size: 15px;
+    font-weight: 700;
+    margin-top: 3px;
+    word-break: break-word;
+  }
+
+  pre.json {
+    background: #090d14;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 12px;
+    font-family: var(--mono);
+    font-size: 12px;
+    overflow: auto;
+    max-height: 360px;
+    margin: 0;
+    color: #cbd5e1;
+  }
+
+  .matrix-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--mono);
+    font-size: 12px;
+  }
+  .matrix-table th, .matrix-table td {
+    border: 1px solid var(--border);
+    padding: 8px 10px;
+    text-align: center;
+  }
+  .matrix-table th {
+    background: var(--panel-2);
+    color: var(--muted);
+  }
+
+  .badge {
+    display: inline-block;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-family: var(--mono);
+    font-size: 11px;
+    font-weight: 700;
+  }
+  .badge.ok { background: rgba(34, 197, 94, 0.16); color: var(--green); }
+  .badge.err { background: rgba(239, 68, 68, 0.16); color: var(--red); }
+  .badge.warn { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
+  .badge.info { background: rgba(56, 189, 248, 0.16); color: var(--accent); }
+
+  .toast {
+    position: fixed;
+    bottom: 20px;
+    right: 20px;
+    background: var(--panel-2);
+    border: 1px solid var(--accent);
+    color: var(--text);
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-size: 12px;
+    font-family: var(--mono);
+    display: none;
+    z-index: 100;
+    max-width: 420px;
+  }
+
+  iframe.pdf-frame {
+    width: 100%;
+    height: 700px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: #fff;
+  }
+  .md-view {
+    background: #090d14;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 18px 22px;
+    max-height: 700px;
+    overflow: auto;
+  }
+  .md-view h1, .md-view h2, .md-view h3 {
+    color: var(--accent);
+    margin-top: 18px;
+    margin-bottom: 8px;
+  }
+  .md-view code {
+    font-family: var(--mono);
+    background: var(--panel-2);
+    padding: 1px 5px;
+    border-radius: 4px;
+    font-size: 12px;
+  }
+  .md-view pre {
+    background: var(--panel);
+    padding: 12px;
+    border-radius: 8px;
+    overflow-x: auto;
+  }
+  .md-view pre code { background: transparent; padding: 0; }
+  .muted { color: var(--muted); font-size: 12px; }
+</style>
+</head>
+<body>
+
+<header>
+  <div class="brand">
+    <span class="brand-badge">TR-PORTAL</span>
+    <span>BYBIT BTC UNIFIED</span>
+  </div>
+  <div class="pills">
+    <div class="pill" id="pill-backtester"><span class="dot"></span><span>Backtester :8788</span><span class="muted" id="lat-backtester">--</span></div>
+    <div class="pill" id="pill-paper"><span class="dot"></span><span>Paper Bot :8787</span><span class="muted" id="lat-paper">--</span></div>
+    <div class="pill" id="pill-live"><span class="dot"></span><span>Live Bot :8789</span><span class="muted" id="lat-live">--</span></div>
+    <button onclick="refreshAll()">&#x21bb; Refresh</button>
+    <span class="muted" id="last-updated">Never</span>
+  </div>
+</header>
+
+<nav class="tabs">
+  <button class="tab-btn active" data-tab="overview">1. Overview</button>
+  <button class="tab-btn" data-tab="backtester">2. Backtester</button>
+  <button class="tab-btn" data-tab="jepa">3. JEPA &amp; Playbook</button>
+  <button class="tab-btn" data-tab="paper">4. Paper Trader</button>
+  <button class="tab-btn" data-tab="live">5. Live Trader</button>
+  <button class="tab-btn" data-tab="docs">6. Research &amp; Docs</button>
+</nav>
+
+<main>
+  <!-- TAB 1: OVERVIEW -->
+  <section class="tab-panel active" id="tab-overview">
+    <div class="card" style="margin-bottom:16px;">
+      <h2>4-Stage Pipeline Architecture</h2>
+      <div class="pipeline">
+        <div class="stage">
+          <div class="stage-num">STAGE 01 // :8788</div>
+          <div class="stage-title">Backtester</div>
+          <div class="stage-desc">Walk-forward optimizer &amp; combined LONG + SHORT strategy discovery on Bybit BTCUSDT perp history.</div>
+        </div>
+        <div class="stage">
+          <div class="stage-num">STAGE 02 // REGIME</div>
+          <div class="stage-title">JEPA v2 / Playbook</div>
+          <div class="stage-desc">4&times;4 Markov transition matrix, latent regime conviction/uncertainty, and STAND_DOWN risk gating.</div>
+        </div>
+        <div class="stage">
+          <div class="stage-num">STAGE 03 // :8787</div>
+          <div class="stage-title">Paper Trader</div>
+          <div class="stage-desc">Simulated execution using current_price + slippage (no BBO), validating combined LONG + SHORT live signals.</div>
+        </div>
+        <div class="stage">
+          <div class="stage-num">STAGE 04 // :8789</div>
+          <div class="stage-title">Live Trader</div>
+          <div class="stage-desc">Production Bybit execution gated behind explicit --arm-live, disarm, and emergency flatten controls.</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="grid grid-3" style="margin-bottom:16px;" id="overview-health-cards">
+      <div class="card"><h3>Backtester (:8788)</h3><div class="muted">Loading...</div></div>
+      <div class="card"><h3>Paper Trader (:8787)</h3><div class="muted">Loading...</div></div>
+      <div class="card"><h3>Live Trader (:8789)</h3><div class="muted">Loading...</div></div>
+    </div>
+
+    <div class="card">
+      <h2>Hard Safety Invariants</h2>
+      <div class="grid grid-4">
+        <div class="invariant green">
+          <div class="invariant-title">LONG + SHORT Combined Only</div>
+          <div class="invariant-desc">Both directions must always be active. Backtester never promotes long-only or short-only strategies.</div>
+        </div>
+        <div class="invariant">
+          <div class="invariant-title">No BBO in Paper / Backtest</div>
+          <div class="invariant-desc">BBO (WS/REST) is strictly forbidden in strategy execution, entry/exit gates, and risk checks. Uses current_price only.</div>
+        </div>
+        <div class="invariant red">
+          <div class="invariant-title">--arm-live Gate</div>
+          <div class="invariant-desc">Live order routing requires explicit arming and supports instant Disarm and Flatten controls.</div>
+        </div>
+        <div class="invariant purple">
+          <div class="invariant-title">STAND_DOWN Protection</div>
+          <div class="invariant-desc">When JEPA regime uncertainty or playbook risk triggers STAND_DOWN, new entries are halted automatically.</div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: BACKTESTER -->
+  <section class="tab-panel" id="tab-backtester">
+    <div class="toolbar">
+      <div class="btn-group">
+        <button class="primary" onclick="triggerBacktest()">&#9654; Trigger Backtest</button>
+        <button onclick="loadBacktester()">&#x21bb; Reload Backtester</button>
+        <a class="btn" href="http://127.0.0.1:8788" target="_blank" rel="noopener">&#x2197; Open Full Native Chart (:8788)</a>
+      </div>
+      <span class="muted">Endpoints: /status, /results, /signal, /history</span>
+    </div>
+    <div class="kv-grid" id="bt-summary"></div>
+    <div class="grid grid-2">
+      <div class="card">
+        <h3>Status &amp; Active Signal</h3>
+        <pre class="json" id="bt-status-json">Loading...</pre>
+      </div>
+      <div class="card">
+        <h3>Latest Signal (/signal)</h3>
+        <pre class="json" id="bt-signal-json">Loading...</pre>
+      </div>
+      <div class="card">
+        <h3>Results (/results)</h3>
+        <pre class="json" id="bt-results-json">Loading...</pre>
+      </div>
+      <div class="card">
+        <h3>History (/history)</h3>
+        <pre class="json" id="bt-history-json">Loading...</pre>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: JEPA & PLAYBOOK -->
+  <section class="tab-panel" id="tab-jepa">
+    <div class="toolbar">
+      <div class="btn-group">
+        <button onclick="loadJepa()">&#x21bb; Reload JEPA &amp; Playbook</button>
+      </div>
+      <span class="muted">Endpoints: /api/backtester/analysis &amp; /api/backtester/playbook</span>
+    </div>
+    <div class="kv-grid" id="jepa-summary"></div>
+    <div class="grid grid-2">
+      <div class="card">
+        <h3>4&times;4 Markov Transition Matrix</h3>
+        <div id="markov-matrix-wrap"><span class="muted">Loading matrix...</span></div>
+      </div>
+      <div class="card">
+        <h3>Playbook &amp; STAND_DOWN Status</h3>
+        <pre class="json" id="jepa-playbook-json">Loading...</pre>
+      </div>
+    </div>
+    <div class="card" style="margin-top:16px;">
+      <h3>Full Analysis Payload (/analysis)</h3>
+      <pre class="json" id="jepa-analysis-json">Loading...</pre>
+    </div>
+  </section>
+
+  <!-- TAB 4: PAPER TRADER -->
+  <section class="tab-panel" id="tab-paper">
+    <div class="toolbar">
+      <div class="btn-group">
+        <button class="success" onclick="postAction('/api/paper/api/start', 'Paper Trader Start', loadPaper)">&#9654; Start Paper Bot</button>
+        <button class="danger" onclick="postAction('/api/paper/api/stop', 'Paper Trader Stop', loadPaper)">&#9632; Stop Paper Bot</button>
+        <button onclick="loadPaper()">&#x21bb; Reload Paper</button>
+      </div>
+      <span class="muted">Upstream: /api/paper/api/status</span>
+    </div>
+    <div class="kv-grid" id="paper-summary"></div>
+    <div class="card">
+      <h3>Paper Trader Snapshot (/api/paper/api/status)</h3>
+      <pre class="json" id="paper-json">Loading...</pre>
+    </div>
+  </section>
+
+  <!-- TAB 5: LIVE TRADER -->
+  <section class="tab-panel" id="tab-live">
+    <div class="toolbar">
+      <div class="btn-group">
+        <button class="success" onclick="postAction('/api/live/api/start', 'Live Trader Start', loadLive)">&#9654; Start Live Bot</button>
+        <button class="warn" onclick="postAction('/api/live/api/stop', 'Live Trader Stop', loadLive)">&#9632; Stop Live Bot</button>
+        <button class="warn" onclick="postAction('/api/live/api/disarm', 'Live Trader Disarm', loadLive)">&#x1f6e1; Disarm</button>
+        <button class="danger" onclick="flattenLive()">&#x26a0; Flatten Positions</button>
+        <button onclick="loadLive()">&#x21bb; Reload Live</button>
+      </div>
+      <span class="muted">Upstream: /api/live/api/status</span>
+    </div>
+    <div class="kv-grid" id="live-summary"></div>
+    <div class="card">
+      <h3>Live Trader Snapshot (/api/live/api/status)</h3>
+      <pre class="json" id="live-json">Loading...</pre>
+    </div>
+  </section>
+
+  <!-- TAB 6: RESEARCH & DOCS -->
+  <section class="tab-panel" id="tab-docs">
+    <div class="toolbar">
+      <div class="btn-group">
+        <button onclick="loadDocs()">&#x21bb; Reload Docs</button>
+        <a class="btn" href="/docs/thesis_paper.pdf" target="_blank" rel="noopener">&#x2197; Open PDF in New Tab</a>
+      </div>
+      <span class="muted">Served from --docs-dir (thesis_paper.pdf &amp; ARCHITECTURE_MAP.md)</span>
+    </div>
+    <div class="grid grid-2">
+      <div class="card">
+        <h3>Thesis Paper (thesis_paper.pdf)</h3>
+        <iframe class="pdf-frame" src="/docs/thesis_paper.pdf" title="Thesis Paper PDF"></iframe>
+      </div>
+      <div class="card">
+        <h3>Architecture Map (ARCHITECTURE_MAP.md)</h3>
+        <div class="md-view" id="arch-md">Loading ARCHITECTURE_MAP.md...</div>
+      </div>
+    </div>
+  </section>
+</main>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const tabs = document.querySelectorAll('.tab-btn');
+const panels = document.querySelectorAll('.tab-panel');
+tabs.forEach(btn => {
+  btn.addEventListener('click', () => {
+    tabs.forEach(b => b.classList.remove('active'));
+    panels.forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    const id = btn.dataset.tab;
+    document.getElementById('tab-' + id).classList.add('active');
+    if (id === 'backtester') loadBacktester();
+    if (id === 'jepa') loadJepa();
+    if (id === 'paper') loadPaper();
+    if (id === 'live') loadLive();
+    if (id === 'docs') loadDocs();
+  });
+});
+
+function showToast(msg) {
+  const el = document.getElementById('toast');
+  el.textContent = msg;
+  el.style.display = 'block';
+  clearTimeout(window._toastTimer);
+  window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3500);
+}
+
+async function fetchJson(url, opts) {
+  try {
+    const r = await fetch(url, opts);
+    const text = await r.text();
+    try {
+      return { ok: r.ok, status: r.status, data: JSON.parse(text) };
+    } catch {
+      return { ok: r.ok, status: r.status, data: { raw: text } };
+    }
+  } catch (e) {
+    return { ok: false, status: 0, data: { error: String(e) } };
+  }
+}
+
+function fmtJson(obj) {
+  return JSON.stringify(obj, null, 2);
+}
+
+function kvCard(label, val, badgeClass) {
+  const display = badgeClass
+    ? `<span class="badge ${badgeClass}">${escapeHtml(String(val))}</span>`
+    : escapeHtml(String(val));
+  return `<div class="kv"><div class="kv-label">${escapeHtml(label)}</div><div class="kv-val">${display}</div></div>`;
+}
+
+function escapeHtml(s) {
+  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+async function loadHealth() {
+  const res = await fetchJson('/api/health');
+  if (!res.ok || !res.data.services) return;
+  const s = res.data.services;
+  updatePill('backtester', s.backtester);
+  updatePill('paper', s.paper);
+  updatePill('live', s.live);
+  document.getElementById('last-updated').textContent = new Date().toLocaleTimeString();
+
+  const cards = [
+    { name: 'Backtester (:8788)', info: s.backtester },
+    { name: 'Paper Trader (:8787)', info: s.paper },
+    { name: 'Live Trader (:8789)', info: s.live },
+  ];
+  document.getElementById('overview-health-cards').innerHTML = cards.map(c => `
+    <div class="card">
+      <h3>${c.name} <span class="badge ${c.info.ok ? 'ok' : 'err'}">${c.info.ok ? 'ONLINE' : 'OFFLINE'}</span></h3>
+      <div class="kv-grid" style="margin-bottom:0;">
+        ${kvCard('Upstream', c.info.url)}
+        ${kvCard('Latency', c.info.latency_ms + ' ms')}
+        ${kvCard('HTTP', c.info.status ?? 'N/A')}
+      </div>
+      ${c.info.error ? `<div class="muted" style="margin-top:8px;color:var(--red);">${escapeHtml(c.info.error)}</div>` : ''}
+    </div>
+  `).join('');
+}
+
+function updatePill(key, info) {
+  const pill = document.getElementById('pill-' + key);
+  const dot = pill.querySelector('.dot');
+  dot.className = 'dot ' + (info.ok ? 'ok' : 'err');
+  document.getElementById('lat-' + key).textContent = info.ok ? (info.latency_ms + 'ms') : 'down';
+}
+
+async function loadBacktester() {
+  const [st, sig, res, hist] = await Promise.all([
+    fetchJson('/api/backtester/status'),
+    fetchJson('/api/backtester/signal'),
+    fetchJson('/api/backtester/results'),
+    fetchJson('/api/backtester/history'),
+  ]);
+  document.getElementById('bt-status-json').textContent = fmtJson(st.data);
+  document.getElementById('bt-signal-json').textContent = fmtJson(sig.data);
+  document.getElementById('bt-results-json').textContent = fmtJson(res.data);
+  document.getElementById('bt-history-json').textContent = fmtJson(hist.data);
+
+  const d = st.data || {};
+  const sg = sig.data || {};
+  document.getElementById('bt-summary').innerHTML = [
+    kvCard('Running', d.running ?? d.status ?? (st.ok ? 'idle' : 'offline'), d.running ? 'warn' : (st.ok ? 'ok' : 'err')),
+    kvCard('Signal', sg.signal ?? sg.direction ?? sg.action ?? '--', 'info'),
+    kvCard('Interval', d.interval ?? sg.interval ?? '--'),
+    kvCard('History Runs', Array.isArray(hist.data) ? hist.data.length : (hist.data?.runs?.length ?? '--')),
+  ].join('');
+}
+
+async function triggerBacktest() {
+  await postAction('/api/backtester/start', 'Backtest Triggered', loadBacktester);
+}
+
+async function loadJepa() {
+  const [an, pb] = await Promise.all([
+    fetchJson('/api/backtester/analysis'),
+    fetchJson('/api/backtester/playbook'),
+  ]);
+  document.getElementById('jepa-analysis-json').textContent = fmtJson(an.data);
+  document.getElementById('jepa-playbook-json').textContent = fmtJson(pb.data);
+
+  const a = an.data || {};
+  const p = pb.data || {};
+  const standDown = p.stand_down ?? a.stand_down ?? (p.action === 'STAND_DOWN') ?? false;
+  const regime = a.regime ?? a.current_regime ?? p.regime ?? '--';
+  const conviction = a.conviction ?? p.conviction ?? '--';
+  const uncertainty = a.uncertainty ?? p.uncertainty ?? '--';
+
+  document.getElementById('jepa-summary').innerHTML = [
+    kvCard('Regime State', regime, 'info'),
+    kvCard('Conviction', typeof conviction === 'number' ? conviction.toFixed(3) : conviction),
+    kvCard('Uncertainty', typeof uncertainty === 'number' ? uncertainty.toFixed(3) : uncertainty),
+    kvCard('STAND_DOWN', standDown ? 'ACTIVE (HALT)' : 'CLEAR', standDown ? 'err' : 'ok'),
+  ].join('');
+
+  const matrix = a.transition_matrix || a.markov_matrix || p.transition_matrix || p.markov_matrix;
+  const labels = a.regime_labels || ['R0', 'R1', 'R2', 'R3'];
+  const wrap = document.getElementById('markov-matrix-wrap');
+  if (Array.isArray(matrix) && matrix.length > 0 && Array.isArray(matrix[0])) {
+    let html = '<table class="matrix-table"><thead><tr><th>From \\ To</th>';
+    for (let j = 0; j < matrix[0].length; j++) {
+      html += `<th>${escapeHtml(String(labels[j] ?? ('S' + j)))}</th>`;
+    }
+    html += '</tr></thead><tbody>';
+    for (let i = 0; i < matrix.length; i++) {
+      html += `<tr><th>${escapeHtml(String(labels[i] ?? ('S' + i)))}</th>`;
+      for (let j = 0; j < matrix[i].length; j++) {
+        const v = Number(matrix[i][j]);
+        const alpha = isFinite(v) ? Math.min(0.65, Math.max(0.05, v * 0.75)) : 0.05;
+        const txt = isFinite(v) ? (v * 100).toFixed(1) + '%' : String(matrix[i][j]);
+        html += `<td style="background:rgba(56,189,248,${alpha.toFixed(2)});">${txt}</td>`;
+      }
+      html += '</tr>';
+    }
+    html += '</tbody></table>';
+    wrap.innerHTML = html;
+  } else {
+    wrap.innerHTML = '<div class="muted">No 4&times;4 transition_matrix field found in /analysis or /playbook response yet.</div>';
+  }
+}
+
+async function loadPaper() {
+  const res = await fetchJson('/api/paper/api/status');
+  document.getElementById('paper-json').textContent = fmtJson(res.data);
+  const d = res.data || {};
+  document.getElementById('paper-summary').innerHTML = [
+    kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
+    kvCard('Equity', d.equity ?? d.balance ?? '--'),
+    kvCard('PnL', d.pnl ?? d.realized_pnl ?? d.unrealized_pnl ?? '--'),
+    kvCard('Interval', d.interval ?? d.active_interval ?? '--'),
+    kvCard('Mode', d.mode ?? 'LONG + SHORT', 'info'),
+    kvCard('Positions', Array.isArray(d.positions) ? d.positions.length : (d.position ? 1 : 0)),
+  ].join('');
+}
+
+async function loadLive() {
+  const res = await fetchJson('/api/live/api/status');
+  document.getElementById('live-json').textContent = fmtJson(res.data);
+  const d = res.data || {};
+  document.getElementById('live-summary').innerHTML = [
+    kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
+    kvCard('Armed', d.armed ? 'ARMED' : 'DISARMED', d.armed ? 'warn' : 'ok'),
+    kvCard('Equity', d.equity ?? d.balance ?? '--'),
+    kvCard('PnL', d.pnl ?? d.unrealized_pnl ?? '--'),
+    kvCard('Positions', Array.isArray(d.positions) ? d.positions.length : (d.position ? 1 : 0)),
+  ].join('');
+}
+
+async function flattenLive() {
+  if (!window.confirm('CONFIRM FLATTEN: Close all open LIVE positions immediately?')) return;
+  await postAction('/api/live/api/flatten', 'Live Flatten Sent', loadLive);
+}
+
+async function postAction(url, label, cb) {
+  const res = await fetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
+  showToast(`${label}: HTTP ${res.status}`);
+  if (cb) cb();
+  loadHealth();
+}
+
+async function loadDocs() {
+  try {
+    const r = await fetch('/docs/ARCHITECTURE_MAP.md');
+    const txt = await r.text();
+    document.getElementById('arch-md').innerHTML = r.ok ? renderMarkdown(txt) : `<pre class="json">${escapeHtml(txt)}</pre>`;
+  } catch (e) {
+    document.getElementById('arch-md').textContent = 'Failed to load ARCHITECTURE_MAP.md: ' + e;
+  }
+}
+
+function renderMarkdown(md) {
+  let html = escapeHtml(md);
+  html = html.replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
+  html = html.replace(/^### (.*)$/gm, '<h3>$1</h3>');
+  html = html.replace(/^## (.*)$/gm, '<h2>$1</h2>');
+  html = html.replace(/^# (.*)$/gm, '<h1>$1</h1>');
+  html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
+  html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  html = html.replace(/\n/g, '<br/>');
+  return html;
+}
+
+function refreshAll() {
+  loadHealth();
+  const active = document.querySelector('.tab-btn.active')?.dataset.tab;
+  if (active === 'backtester') loadBacktester();
+  if (active === 'jepa') loadJepa();
+  if (active === 'paper') loadPaper();
+  if (active === 'live') loadLive();
+  if (active === 'docs') loadDocs();
+}
+
+loadHealth();
+setInterval(loadHealth, 10000);
+</script>
+</body>
+</html>

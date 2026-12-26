@@ -1,0 +1,228 @@
+{
+  "schema_version": "neural-jepa-capability-v1",
+  "decision_ts": 1798286400,
+  "available_ts": 1798286400,
+  "latent_vector": [
+    1.179279,
+    -2.876237,
+    -1.400661,
+    2.248411,
+    -1.840533,
+    -1.412914,
+    3.313645,
+    1.616569,
+    0.236963,
+    2.887461,
+    1.892385,
+    2.096152,
+    -2.326715,
+    -4.067245,
+    4.96648,
+    1.853417
+  ],
+  "capabilities": {
+    "uncertainty": [
+      0.24128
+    ],
+    "regime_logits": [
+      1.582474,
+      2.506083,
+      -4.328118
+    ],
+    "regime_4_logits": {
+      "TrendingUp": -1.701003,
+      "TrendingDown": -0.923385,
+      "MeanReverting": 3.005416,
+      "HighVolChop": -4.691895
+    },
+    "regime_4_probs": {
+      "TrendingUp": 0.008781,
+      "TrendingDown": 0.01911,
+      "MeanReverting": 0.971668,
+      "HighVolChop": 0.000441
+    },
+    "candle_continuation_prob": 0.469258,
+    "counterfactual": {
+      "entry": 0.429734,
+      "exit": 0.295681,
+      "exposure_grid": 0.935562,
+      "drawdown": 0.023766
+    }
+  },
+  "timeframe_capabilities": {
+    "5m": {
+      "decision_ts": 1798289100,
+      "latent_vector": [
+        -1.153547,
+        -4.190173,
+        3.899617,
+        2.235237,
+        -1.691767,
+        -2.278385,
+        0.514177,
+        2.535356,
+        1.653325,
+        1.383564,
+        0.333546,
+        3.071554,
+        -3.588516,
+        -2.427307,
+        1.713494,
+        3.277466
+      ],
+      "uncertainty": [
+        0.266109
+      ],
+      "regime_logits": [
+        4.149399,
+        -0.782018,
+        -2.905397
+      ],
+      "regime_4_logits": {
+        "TrendingUp": -1.003166,
+        "TrendingDown": -2.77387,
+        "MeanReverting": 3.307285,
+        "HighVolChop": -4.284747
+      },
+      "regime_4_probs": {
+        "TrendingUp": 0.013213,
+        "TrendingDown": 0.002249,
+        "MeanReverting": 0.984041,
+        "HighVolChop": 0.000496
+      },
+      "candle_continuation_prob": 0.437703,
+      "counterfactual": {
+        "entry": 0.576051,
+        "exit": 0.343791,
+        "exposure_grid": 0.898725,
+        "drawdown": 0.051637
+      }
+    },
+    "15m": {
+      "decision_ts": 1798288200,
+      "latent_vector": [
+        0.93027,
+        -2.576123,
+        4.654552,
+        2.658317,
+        -2.537943,
+        -2.180365,
+        1.042924,
+        1.581043,
+        1.924812,
+        1.530098,
+        -0.118398,
+        3.241747,
+        -3.130606,
+        -2.229323,
+        2.88038,
+        2.487772
+      ],
+      "uncertainty": [
+        0.256576
+      ],
+      "regime_logits": [
+        4.423144,
+        -0.749304,
+        -3.161274
+      ],
+      "regime_4_logits": {
+        "TrendingUp": -1.630984,
+        "TrendingDown": -1.692434,
+        "MeanReverting": 3.35989,
+        "HighVolChop": -4.173044
+      },
+      "regime_4_probs": {
+        "TrendingUp": 0.006708,
+        "TrendingDown": 0.006308,
+        "MeanReverting": 0.986457,
+        "HighVolChop": 0.000528
+      },
+      "candle_continuation_prob": 0.460886,
+      "counterfactual": {
+        "entry": 0.561402,
+        "exit": 0.328034,
+        "exposure_grid": 0.912606,
+        "drawdown": 0.056582
+      }
+    },
+    "30m": {
+      "decision_ts": 1798286400,
+      "latent_vector": [
+        1.179279,
+        -2.876237,
+        -1.400661,
+        2.248411,
+        -1.840533,
+        -1.412914,
+        3.313645,
+        1.616569,
+        0.236963,
+        2.887461,
+        1.892385,
+        2.096152,
+        -2.326715,
+        -4.067245,
+        4.96648,
+        1.853417
+      ],
+      "uncertainty": [
+        0.24128
+      ],
+      "regime_logits": [
+        1.582474,
+        2.506083,
+        -4.328118
+      ],
+      "regime_4_logits": {
+        "TrendingUp": -1.701003,
+        "TrendingDown": -0.923385,
+        "MeanReverting": 3.005416,
+        "HighVolChop": -4.691895
+      },
+      "regime_4_probs": {
+        "TrendingUp": 0.008781,
+        "TrendingDown": 0.01911,
+        "MeanReverting": 0.971668,
+        "HighVolChop": 0.000441
+      },
+      "candle_continuation_prob": 0.469258,
+      "counterfactual": {
+        "entry": 0.429734,
+        "exit": 0.295681,
+        "exposure_grid": 0.935562,
+        "drawdown": 0.023766
+      }
+    }
+  },
+  "provenance": {
+    "source_db_sha256": "8a4b5749078c798d1d9b76293adfdb1a3eb6d4c5532b955a1642fc0a1d894fee",
+    "encoder": "DeepTemporalTransformerJEPA-v2(6L-192d-6H-RoPE-SwiGLU)",
+    "target_encoder": "EMA(DeepTemporalTransformerJEPA-v2,0.996->0.999)",
+    "predictor": "MultiHorizonLatentPredictor(t+1,t+2,t+4,VICReg)",
+    "device": "mps",
+    "seq_len": 32,
+    "num_features": 16,
+    "train_loss": 0.460955,
+    "best_val_loss": 0.419628,
+    "train_windows": 2235,
+    "val_windows": 585,
+    "windows_per_timeframe": {
+      "5m": {
+        "bars": 1695,
+        "train_windows": 1321,
+        "val_windows": 339
+      },
+      "15m": {
+        "bars": 735,
+        "train_windows": 553,
+        "val_windows": 147
+      },
+      "30m": {
+        "bars": 495,
+        "train_windows": 361,
+        "val_windows": 99
+      }
+    }
+  }
+}

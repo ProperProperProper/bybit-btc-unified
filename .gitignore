@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+*.pdb
+.DS_Store
+.venv/
+__pycache__/
+*.pyc
+*.pt
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.jsonl
+config/latest_backtest_report.json
+.env

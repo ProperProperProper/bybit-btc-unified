@@ -1,0 +1,308 @@
+{
+  "generated_at_ts": 1798297238,
+  "interval_minutes": 15,
+  "current_regime": "Mean-Reverting",
+  "current_regime_run_bars": 18,
+  "expected_remaining_bars": 0.0,
+  "regimes": [
+    {
+      "regime": "Trending Up",
+      "dynamics": {
+        "bar_count": 185,
+        "bar_share_pct": 25.13586956521739,
+        "episode_count": 15,
+        "avg_duration_bars": 12.333333333333334,
+        "median_duration_bars": 5.0,
+        "max_duration_bars": 53,
+        "transition_probs": {
+          "Trending Up": 0.918918918918919,
+          "Trending Down": 0.0,
+          "Mean-Reverting": 0.06486486486486487,
+          "High-Vol Chop": 0.016216216216216217
+        },
+        "stay_probability": 0.918918918918919,
+        "switch_probability": 0.08108108108108103,
+        "most_likely_next_regime": "Trending Up"
+      },
+      "specialist": {
+        "candidate_id": "stage-exit_candidates-1bb5052f20260006:candidate-254-99fa1ac056ae20d7",
+        "trade_count": 8,
+        "win_rate": 100.0,
+        "net_pnl": 54.974045561252154,
+        "profit_factor": 99.99
+      },
+      "recommended_action": "TRADE",
+      "best_params": {
+        "direction": "long",
+        "allocation": 0.95,
+        "safety_ema_fast": 5,
+        "safety_ema_slow": 12,
+        "entries": [
+          {
+            "SfpSweep": {
+              "lookback": 23,
+              "min_vol_mult": 1.594161945054188
+            }
+          },
+          {
+            "PivotReclaim": {
+              "min_vol_mult": 1.0869777577811424
+            }
+          }
+        ],
+        "construction": {
+          "Percentage": {
+            "spacing_pct": 0.006
+          }
+        },
+        "levels": 4,
+        "sizing": "EqualQuantity",
+        "activation": "Always",
+        "exits": [
+          {
+            "Ratchet": {
+              "activation_pct": 0.010961867041068097,
+              "step": 0.025949663004787207,
+              "offset": 0.025271333848653352,
+              "atr_period": 8,
+              "mode": "Atr",
+              "cross_down_override": "None"
+            }
+          },
+          {
+            "CrossDownFull": {
+              "min_profit_pct": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "regime": "Trending Down",
+      "dynamics": {
+        "bar_count": 171,
+        "bar_share_pct": 23.233695652173914,
+        "episode_count": 11,
+        "avg_duration_bars": 15.545454545454545,
+        "median_duration_bars": 14.0,
+        "max_duration_bars": 34,
+        "transition_probs": {
+          "Mean-Reverting": 0.06432748538011696,
+          "High-Vol Chop": 0.0,
+          "Trending Up": 0.0,
+          "Trending Down": 0.935672514619883
+        },
+        "stay_probability": 0.935672514619883,
+        "switch_probability": 0.06432748538011701,
+        "most_likely_next_regime": "Trending Down"
+      },
+      "specialist": {
+        "candidate_id": "stage-entry_exit_combinations-1da2013920260007:candidate-52-fe982c7fe75d0b14",
+        "trade_count": 8,
+        "win_rate": 87.5,
+        "net_pnl": 32.672914602331545,
+        "profit_factor": 6.544512087375011
+      },
+      "recommended_action": "TRADE",
+      "best_params": {
+        "direction": "long",
+        "allocation": 0.95,
+        "safety_ema_fast": 5,
+        "safety_ema_slow": 12,
+        "entries": [
+          {
+            "MacdCross": {
+              "fast": 10,
+              "slow": 21,
+              "signal": 9
+            }
+          },
+          {
+            "StochRsiPop": {
+              "period": 17,
+              "threshold": 25.89481853735409
+            }
+          }
+        ],
+        "construction": {
+          "Percentage": {
+            "spacing_pct": 0.006
+          }
+        },
+        "levels": 4,
+        "sizing": "EqualQuantity",
+        "activation": "Always",
+        "exits": [
+          {
+            "Ratchet": {
+              "activation_pct": 0.008343335280442033,
+              "step": 0.016166296882610086,
+              "offset": 0.013428804343638879,
+              "atr_period": 30,
+              "mode": "Atr",
+              "cross_down_override": "None"
+            }
+          },
+          {
+            "CrossDownFull": {
+              "min_profit_pct": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "regime": "Mean-Reverting",
+      "dynamics": {
+        "bar_count": 367,
+        "bar_share_pct": 49.86413043478261,
+        "episode_count": 24,
+        "avg_duration_bars": 15.291666666666666,
+        "median_duration_bars": 9.0,
+        "max_duration_bars": 49,
+        "transition_probs": {
+          "High-Vol Chop": 0.0,
+          "Trending Up": 0.03278688524590164,
+          "Trending Down": 0.030054644808743168,
+          "Mean-Reverting": 0.9371584699453552
+        },
+        "stay_probability": 0.9371584699453552,
+        "switch_probability": 0.06284153005464477,
+        "most_likely_next_regime": "Mean-Reverting"
+      },
+      "specialist": {
+        "candidate_id": "stage-exit_candidates-1bb5052f20260006:candidate-105-c1fe2d5b47f4d3e1",
+        "trade_count": 22,
+        "win_rate": 72.72727272727273,
+        "net_pnl": 24.585405238553946,
+        "profit_factor": 1.5132805033835934
+      },
+      "recommended_action": "TRADE",
+      "best_params": {
+        "direction": "long",
+        "allocation": 0.95,
+        "safety_ema_fast": 5,
+        "safety_ema_slow": 12,
+        "entries": [
+          {
+            "MacdCross": {
+              "fast": 10,
+              "slow": 21,
+              "signal": 9
+            }
+          },
+          {
+            "StochRsiPop": {
+              "period": 17,
+              "threshold": 25.89481853735409
+            }
+          }
+        ],
+        "construction": {
+          "Percentage": {
+            "spacing_pct": 0.006
+          }
+        },
+        "levels": 4,
+        "sizing": "EqualQuantity",
+        "activation": "Always",
+        "exits": [
+          {
+            "Ratchet": {
+              "activation_pct": 0.017768068400094646,
+              "step": 0.029818160613848198,
+              "offset": 0.02488315053855349,
+              "atr_period": 49,
+              "mode": "Atr",
+              "cross_down_override": "FirstStopTranche"
+            }
+          },
+          {
+            "CrossDownFull": {
+              "min_profit_pct": 0.0
+            }
+          }
+        ]
+      }
+    },
+    {
+      "regime": "High-Vol Chop",
+      "dynamics": {
+        "bar_count": 13,
+        "bar_share_pct": 1.766304347826087,
+        "episode_count": 3,
+        "avg_duration_bars": 4.333333333333333,
+        "median_duration_bars": 1.0,
+        "max_duration_bars": 11,
+        "transition_probs": {
+          "Trending Up": 0.23076923076923078,
+          "Mean-Reverting": 0.0,
+          "Trending Down": 0.0,
+          "High-Vol Chop": 0.7692307692307693
+        },
+        "stay_probability": 0.7692307692307693,
+        "switch_probability": 0.23076923076923073,
+        "most_likely_next_regime": "High-Vol Chop"
+      },
+      "specialist": {
+        "candidate_id": "stage-exit_candidates-1bb5052f20260006:candidate-149-2d6e113f3d7b045c",
+        "trade_count": 3,
+        "win_rate": 100.0,
+        "net_pnl": 13.529105099372593,
+        "profit_factor": 99.99
+      },
+      "recommended_action": "TRADE",
+      "best_params": {
+        "direction": "short",
+        "allocation": 0.95,
+        "safety_ema_fast": 5,
+        "safety_ema_slow": 12,
+        "entries": [
+          {
+            "BollingerReclaim": {
+              "period": 26,
+              "std_mult": 1.611568306598187
+            }
+          },
+          {
+            "RsiPullback": {
+              "period": 19,
+              "oversold": 35.631748959334814
+            }
+          },
+          {
+            "RsiPullback": {
+              "period": 9,
+              "oversold": 26.45467155710744
+            }
+          }
+        ],
+        "construction": {
+          "Percentage": {
+            "spacing_pct": 0.006
+          }
+        },
+        "levels": 4,
+        "sizing": "EqualQuantity",
+        "activation": "Always",
+        "exits": [
+          {
+            "Ratchet": {
+              "activation_pct": 0.016613457645837323,
+              "step": 0.01209355965753005,
+              "offset": 0.02209094197814299,
+              "atr_period": 32,
+              "mode": "Atr",
+              "cross_down_override": "None"
+            }
+          },
+          {
+            "CrossDownFull": {
+              "min_profit_pct": 0.0
+            }
+          }
+        ]
+      }
+    }
+  ]
+}
