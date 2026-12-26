@@ -552,7 +552,18 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                     cls.best_long_candidate_id, cls.best_short_candidate_id
                                 ),
                                 generation_seed: 0,
-                                strategy_spec_hash: String::new(),
+                                strategy_spec_hash: format!(
+                                    "combined-{}m-{}-{}",
+                                    interval_minutes,
+                                    cls.best_long_candidate_id
+                                        .rsplit(':')
+                                        .next()
+                                        .unwrap_or("long"),
+                                    cls.best_short_candidate_id
+                                        .rsplit(':')
+                                        .next()
+                                        .unwrap_or("short"),
+                                ),
                                 parent_candidate_ids: vec![
                                     cls.best_long_candidate_id.clone(),
                                     cls.best_short_candidate_id.clone(),
