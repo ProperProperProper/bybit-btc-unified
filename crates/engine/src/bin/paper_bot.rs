@@ -370,7 +370,7 @@ async fn spawn_intracandle_stop_monitor(runner: PaperTradingRunner) {
                         let take_profit_threshold = pos
                             .strategy_snapshot
                             .as_ref()
-                            .map(|s| s.params.take_profit_pct * 100.0)
+                            .map(|s| tr_engine::exits::scale_tp_value(s.params.take_profit_pct) * 100.0)
                             .filter(|v| v.is_finite() && *v > 0.0);
                         if adverse_pct >= stop_loss_threshold
                             || take_profit_threshold.is_some_and(|tp| favorable_pct >= tp)

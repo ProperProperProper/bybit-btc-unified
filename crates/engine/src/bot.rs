@@ -2377,11 +2377,10 @@ impl PaperTradingBot {
                 Some(n) => &accumulated[accumulated.len().saturating_sub(n)..],
                 None => accumulated,
             };
-            // BTC 5m source bars must go through the bounded Bybit writer;
-            // the generic writer intentionally remains available only for
-            // already-validated derived 35m rows.
-            let _ = cache.store_bybit_btc_5m(five_minute_slice);
             let active_tf = strategy_timeframe(self.active_interval);
+            if active_tf == tr_core::Timeframe::M5 {
+                let _ = cache.store_bybit_btc_5m(five_minute_slice);
+            }
             let _ = cache.store(sym, active_tf, five_minute_slice);
             self.last_saved_5m_sig.insert(sym.to_string(), sig);
         }
@@ -3859,28 +3858,10 @@ impl PaperTradingBot {
                 let mut executable_exit_price = None;
 
                 // Check intrabar risk exits (take profit, stop loss, trailing stop)
-                let short_exit = if position_is_short {
-                    let stop = pos.entry_price * (1.0 + position_params.stop_loss_pct);
-                    let target = pos.entry_price
-                        * (1.0 - crate::exits::scale_tp_value(position_params.take_profit_pct));
-                    if current_price >= stop {
-                        Some((
-                            "STOP_LOSS",
-                            pos.entry_price + pos.entry_price * position_params.stop_loss_pct,
-                        ))
-                    } else if current_price <= target {
-                        Some(("TAKE_PROFIT", target))
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                };
-                if let Some((r, trigger)) = short_exit.or_else(|| {
-                    risk_tracker
-                        .evaluate_intrabar_exit(current_price)
-                        .map(|r| (r, risk_tracker.executable_exit_price(r, current_price)))
-                }) {
+                if let Some((r, trigger)) = risk_tracker
+                    .evaluate_intrabar_exit(current_price)
+                    .map(|r| (r, risk_tracker.executable_exit_price(r, current_price)))
+                {
                     risk_reason = Some(r);
                     executable_exit_price = Some(trigger);
                     // Preserve the first trigger price. The live quote may have
@@ -4620,7 +4601,7 @@ impl PaperTradingBot {
                                         crate::exits::scale_tp_value(
                                             position_params.take_profit_pct,
                                         ),
-                                        true,
+                                        !is_short_mode,
                                     )
                                     .await
                             {
@@ -4672,8 +4653,9 @@ impl PaperTradingBot {
                                 funding_pnl: 0.0,
                             };
                             self.positions.insert(sym.clone(), new_pos);
-                            let tp_pct = (entry_params.take_profit_pct > 0.0)
-                                .then_some(entry_params.take_profit_pct);
+                            let tp_pct = (position_params.take_profit_pct.is_finite()
+                                && position_params.take_profit_pct > 0.0)
+                                .then_some(position_params.take_profit_pct);
                             if is_short_mode {
                                 self.install_short_paper_orders(
                                     &sym,
