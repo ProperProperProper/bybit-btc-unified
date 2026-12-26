@@ -633,7 +633,7 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                 s.jepa_playbook = Some(playbook);
                 s.strategy_bag_count = bag_count;
                 s.state = RunState::Complete { run_id: id };
-                s.next_run_at = Some(Instant::now() + Duration::from_secs(15 * 60));
+                s.next_run_at = Some(Instant::now() + Duration::from_secs(5 * 60));
             }
             Err(e) => {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
