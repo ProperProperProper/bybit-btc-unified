@@ -56,7 +56,17 @@ impl Markets {
         let dir = project_runtime_dir();
         std::fs::create_dir_all(&dir)?;
         let cache_path = dir.join("bars.sqlite3");
-        let cache = BarCache::open(&cache_path).ok();
+        let cache = match BarCache::open(&cache_path) {
+            Ok(cache) => Some(cache),
+            Err(error) => {
+                tracing::warn!(
+                    path = %cache_path.display(),
+                    error = %error,
+                    "failed to open Bybit BTCUSDT SQLite bar cache; continuing without local cache"
+                );
+                None
+            }
+        };
         Ok(Self {
             bybit: BybitClient::new(),
             name: "Bybit BTCUSDT Perpetual (paper-only)".to_string(),
@@ -349,11 +359,7 @@ impl MarketData for Markets {
         if !is_bybit_btc_symbol(symbol) {
             bail!("only Bybit BTCUSDT perpetual data is enabled")
         }
-        let (bid, ask) = self
-            .bybit
-            .best_bid_ask()
-            .await
-            .ok_or_else(|| anyhow::anyhow!("waiting for Bybit BTCUSDT BBO"))?;
+        let (bid, ask) = self.bybit.best_bid_ask().await?;
         Ok(OrderBook {
             symbol: BYBIT_SYMBOL.to_string(),
             bids: vec![(bid, 0.0)].into_iter().take(depth.max(1)).collect(),

@@ -588,12 +588,9 @@ impl BybitClient {
         self.creds.is_some()
     }
 
-    pub async fn best_bid_ask(&self) -> Option<(f64, f64)> {
-        let (ts, bid, ask) = (*self.latest_bbo.read().await)?;
-        (timestamp_is_fresh(chrono::Utc::now().timestamp_millis(), ts, 60_000)
-            && bid > 0.0
-            && ask >= bid)
-            .then_some((bid, ask))
+    /// BBO is strictly disabled by hard rule for Bybit paper and backtest strategies.
+    pub async fn best_bid_ask(&self) -> Result<(f64, f64)> {
+        bail!("BBO is disabled by hard rule")
     }
 
     /// Authenticated account read. Credentials are also used by the explicit
@@ -1242,9 +1239,7 @@ impl BybitClient {
             bail!("invalid BTCUSDT mirror price");
         }
         for attempt in 0..4 {
-            let (bid, ask) = self.best_bid_ask().await.ok_or_else(|| {
-                anyhow::anyhow!("Bybit BBO is stale or unavailable for maker order")
-            })?;
+            let (bid, ask) = self.best_bid_ask().await?;
             let maker_price = if is_buy { bid } else { ask };
             let body = serde_json::json!({
                 "category": BYBIT_CATEGORY,
@@ -2845,14 +2840,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn best_bid_ask_handles_bounded_negative_clock_skew() {
+    async fn best_bid_ask_is_disabled_by_hard_rule() {
         let client = loopback_client("http://127.0.0.1:0");
-        let now_ms = chrono::Utc::now().timestamp_millis();
-        *client.latest_bbo.write().await = Some((now_ms + 2_000, 100.0, 101.0));
-        assert_eq!(client.best_bid_ask().await, Some((100.0, 101.0)));
-
-        *client.latest_bbo.write().await = Some((now_ms + 10_000, 100.0, 101.0));
-        assert_eq!(client.best_bid_ask().await, None);
+        let err = client.best_bid_ask().await.unwrap_err();
+        assert!(
+            err.to_string().contains("BBO is disabled by hard rule"),
+            "unexpected error: {err:#}"
+        );
     }
 
     #[test]

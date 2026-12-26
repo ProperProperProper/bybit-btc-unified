@@ -441,7 +441,7 @@
       <div class="btn-group">
         <button class="primary" onclick="triggerBacktest()">&#9654; Trigger Backtest</button>
         <button onclick="loadBacktester()">&#x21bb; Reload Backtester</button>
-        <a class="btn" href="http://127.0.0.1:8788" target="_blank" rel="noopener">&#x2197; Open Full Native Chart (:8788)</a>
+        <a class="btn" id="native-backtester-link" href="http://127.0.0.1:8788" target="_blank" rel="noopener">&#x2197; Open Full Native Chart</a>
       </div>
       <span class="muted">Endpoints: /status, /results, /signal, /history</span>
     </div>
@@ -613,6 +613,8 @@ async function loadHealth() {
   updatePill('backtester', s.backtester);
   updatePill('paper', s.paper);
   updatePill('live', s.live);
+  const btLink = document.getElementById('native-backtester-link');
+  if (btLink) btLink.href = s.backtester?.url || 'http://127.0.0.1:8788';
   document.getElementById('last-updated').textContent = new Date().toLocaleTimeString();
 
   const cards = [

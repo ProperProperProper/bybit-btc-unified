@@ -120,6 +120,8 @@ impl BarCache {
         Ok(())
     }
 
+    /// Legacy alias kept for backwards compatibility with existing callers in `crates/engine`.
+    /// Despite the `_5m` name, this persists bars under the `Timeframe::M30` (30m) timeframe.
     pub fn store_bybit_btc_5m(&mut self, bars: &[Bar]) -> Result<()> {
         self.store_bybit_btc_for_tf(Timeframe::M30, bars)
     }

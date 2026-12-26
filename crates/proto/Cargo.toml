@@ -4,6 +4,7 @@ description = "Market data wire protocol types and codecs for Bybit BTC Strategy
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 # Shared by the server, the desktop app and the browser build, so it must build for
 # wasm32-unknown-unknown: serde, tr-core and the two codecs only, nothing async or networked.

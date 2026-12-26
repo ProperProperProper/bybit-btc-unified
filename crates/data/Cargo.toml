@@ -4,6 +4,7 @@ description = "Bybit BTCUSDT perpetual market data and SQLite persistence"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 
 [dependencies]
 tr-core.workspace = true
