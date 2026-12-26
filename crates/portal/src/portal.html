@@ -875,15 +875,31 @@ async function loadBacktester() {
   }
 }
 
+let _btChartView = { count: 180, rightOffset: 0 };
+let _btChartEventsBound = false;
+
 function renderBacktesterChart(payload) {
   const canvas = document.getElementById('bt-chart-canvas');
   const tooltip = document.getElementById('bt-chart-tooltip');
-  const candles = payload.candles.slice(-180);
+  const all = payload.candles;
+  const total = all.length;
+  if (total === 0) return;
+
+  const count = Math.max(20, Math.min(total, Math.round(_btChartView.count)));
+  const maxOffset = Math.max(0, total - count);
+  const rightOffset = Math.max(0, Math.min(maxOffset, Math.round(_btChartView.rightOffset)));
+  _btChartView.count = count;
+  _btChartView.rightOffset = rightOffset;
+
+  const endIdx = total - rightOffset;
+  const startIdx = Math.max(0, endIdx - count);
+  const candles = all.slice(startIdx, endIdx);
   const dpr = window.devicePixelRatio || 1;
   const W = canvas.clientWidth || 900;
   const H = 340;
   canvas.width = W * dpr;
   canvas.height = H * dpr;
+  canvas.style.cursor = 'grab';
   const ctx = canvas.getContext('2d');
   ctx.scale(dpr, dpr);
 
@@ -990,6 +1006,57 @@ function renderBacktesterChart(payload) {
     }
   };
   canvas.onmouseleave = () => { tooltip.style.display = 'none'; };
+
+  if (!_btChartEventsBound) {
+    _btChartEventsBound = true;
+    let dragging = false;
+    let dragStartX = 0;
+    let dragStartOffset = 0;
+
+    canvas.addEventListener('wheel', (ev) => {
+      if (!_lastChartPayload) return;
+      ev.preventDefault();
+      const total = _lastChartPayload.candles.length;
+      if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.shiftKey) {
+        const delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
+        const barsPerPx = _btChartView.count / Math.max(200, canvas.clientWidth - 86);
+        _btChartView.rightOffset -= delta * barsPerPx * 0.8;
+      } else {
+        const zoomFactor = ev.deltaY > 0 ? 1.15 : 0.87;
+        _btChartView.count = Math.max(20, Math.min(total, _btChartView.count * zoomFactor));
+      }
+      renderBacktesterChart(_lastChartPayload);
+    }, { passive: false });
+
+    canvas.addEventListener('mousedown', (ev) => {
+      if (!_lastChartPayload) return;
+      dragging = true;
+      dragStartX = ev.clientX;
+      dragStartOffset = _btChartView.rightOffset;
+      canvas.style.cursor = 'grabbing';
+    });
+
+    window.addEventListener('mousemove', (ev) => {
+      if (!dragging || !_lastChartPayload) return;
+      const dx = ev.clientX - dragStartX;
+      const barsPerPx = _btChartView.count / Math.max(200, canvas.clientWidth - 86);
+      _btChartView.rightOffset = dragStartOffset + dx * barsPerPx;
+      renderBacktesterChart(_lastChartPayload);
+    });
+
+    window.addEventListener('mouseup', () => {
+      if (dragging) {
+        dragging = false;
+        canvas.style.cursor = 'grab';
+      }
+    });
+
+    canvas.addEventListener('dblclick', () => {
+      if (!_lastChartPayload) return;
+      _btChartView = { count: 180, rightOffset: 0 };
+      renderBacktesterChart(_lastChartPayload);
+    });
+  }
 }
 
 window.addEventListener('resize', () => {
