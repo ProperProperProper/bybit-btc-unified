@@ -858,6 +858,10 @@ async function loadBacktester() {
   ].join('');
 
   if (chart.ok && chart.data && Array.isArray(chart.data.candles) && chart.data.candles.length > 0) {
+    const btTrades = (comb?.result?.trades && Array.isArray(comb.result.trades))
+      ? comb.result.trades
+      : ((res.data?.winner?.result?.trades && Array.isArray(res.data.winner.result.trades)) ? res.data.winner.result.trades : []);
+    chart.data.trades = btTrades;
     _lastChartPayload = chart.data;
     renderBacktesterChart(chart.data);
   } else {
@@ -974,6 +978,66 @@ function renderBacktesterChart(payload) {
   drawLine('ema_fast', '#38bdf8');
   drawLine('ema_slow', '#f59e0b');
 
+  // Plot backtester trades (entries, exits, and entry->exit connectors)
+  const trades = Array.isArray(payload.trades) ? payload.trades : [];
+  if (trades.length > 0 && candles.length > 0) {
+    const firstTs = candles[0].ts > 1e12 ? Math.floor(candles[0].ts / 1000) : candles[0].ts;
+    const lastTs = candles[candles.length - 1].ts > 1e12 ? Math.floor(candles[candles.length - 1].ts / 1000) : candles[candles.length - 1].ts;
+    const findBarIdx = (tSec) => {
+      if (!isFinite(tSec) || tSec < firstTs || tSec > lastTs) return -1;
+      let best = -1, bestDiff = Infinity;
+      for (let i = 0; i < candles.length; i++) {
+        const ct = candles[i].ts > 1e12 ? Math.floor(candles[i].ts / 1000) : candles[i].ts;
+        const diff = Math.abs(ct - tSec);
+        if (diff < bestDiff) { bestDiff = diff; best = i; }
+      }
+      return best;
+    };
+    for (const tr of trades) {
+      const eTs = Number(tr.entry_time);
+      const xTs = Number(tr.exit_time);
+      const eIdx = findBarIdx(eTs);
+      const xIdx = findBarIdx(xTs);
+      const dir = String(tr.strategy_snapshot?.params?.direction || 'long').toLowerCase();
+      const isShort = dir === 'short';
+      const win = (Number(tr.net_pnl) || 0) >= 0;
+
+      if (eIdx >= 0 && xIdx >= 0 && isFinite(tr.entry_price) && isFinite(tr.exit_price)) {
+        ctx.save();
+        ctx.strokeStyle = win ? 'rgba(34,197,94,0.65)' : 'rgba(239,68,68,0.65)';
+        ctx.lineWidth = 1.4;
+        ctx.setLineDash([4, 3]);
+        ctx.beginPath();
+        ctx.moveTo(xOf(eIdx), yOf(tr.entry_price));
+        ctx.lineTo(xOf(xIdx), yOf(tr.exit_price));
+        ctx.stroke();
+        ctx.restore();
+      }
+      if (eIdx >= 0 && isFinite(tr.entry_price)) {
+        const ex = xOf(eIdx), ey = yOf(tr.entry_price);
+        ctx.fillStyle = isShort ? '#f97316' : '#22c55e';
+        ctx.beginPath();
+        if (isShort) {
+          ctx.moveTo(ex, ey + 7); ctx.lineTo(ex - 5, ey - 3); ctx.lineTo(ex + 5, ey - 3);
+        } else {
+          ctx.moveTo(ex, ey - 7); ctx.lineTo(ex - 5, ey + 3); ctx.lineTo(ex + 5, ey + 3);
+        }
+        ctx.closePath();
+        ctx.fill();
+      }
+      if (xIdx >= 0 && isFinite(tr.exit_price)) {
+        const xx = xOf(xIdx), xy = yOf(tr.exit_price);
+        ctx.fillStyle = win ? '#4ade80' : '#f87171';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.2;
+        ctx.beginPath();
+        ctx.arc(xx, xy, 4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+  }
+
   // Time labels
   ctx.fillStyle = '#8b9bb4';
   for (let i = 0; i < candles.length; i += Math.max(1, Math.floor(candles.length / 6))) {
@@ -989,6 +1053,9 @@ function renderBacktesterChart(payload) {
   document.getElementById('bt-chart-meta').innerHTML = `
     <span style="color:#38bdf8;">&#9644; EMA Fast (${payload.fast_period}): ${fmtNum(last.ema_fast, 2)}</span>
     <span style="color:#f59e0b;">&#9644; EMA Slow (${payload.slow_period}): ${fmtNum(last.ema_slow, 2)}</span>
+    <span style="color:#22c55e;">&#9650; Long</span>
+    <span style="color:#f97316;">&#9660; Short</span>
+    <span>&#9679; Exit (${trades.length} trades)</span>
     <span>Last Close: ${fmtUsd(last.c)}</span>
   `;
 
