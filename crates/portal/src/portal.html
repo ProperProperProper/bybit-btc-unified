@@ -318,7 +318,7 @@
     border-radius: 8px;
     overflow: hidden;
   }
-  #bt-chart-canvas {
+  #bt-chart-canvas, #paper-chart-canvas, #live-chart-canvas {
     display: block;
     width: 100%;
     height: 340px;
@@ -599,6 +599,17 @@
     </div>
     <div class="kv-grid" id="paper-summary"></div>
     <div class="card" style="margin-bottom:16px;">
+      <h3>
+        <span>BTCUSDT Paper Chart &amp; Active Strategy Indicators</span>
+        <span class="muted" id="paper-chart-subtitle">Loading chart...</span>
+      </h3>
+      <div class="chart-wrap">
+        <canvas id="paper-chart-canvas"></canvas>
+        <div class="chart-tooltip" id="paper-chart-tooltip"></div>
+      </div>
+      <div class="chart-meta" id="paper-chart-meta"></div>
+    </div>
+    <div class="card" style="margin-bottom:16px;">
       <h3>Active Strategy Parameters</h3>
       <div id="paper-strategy-info" class="muted">Loading...</div>
     </div>
@@ -632,6 +643,17 @@
     </div>
     <div id="live-error-banner"></div>
     <div class="kv-grid" id="live-summary"></div>
+    <div class="card" style="margin-bottom:16px;">
+      <h3>
+        <span>BTCUSDT Live Chart &amp; Active Strategy Indicators</span>
+        <span class="muted" id="live-chart-subtitle">Loading chart...</span>
+      </h3>
+      <div class="chart-wrap">
+        <canvas id="live-chart-canvas"></canvas>
+        <div class="chart-tooltip" id="live-chart-tooltip"></div>
+      </div>
+      <div class="chart-meta" id="live-chart-meta"></div>
+    </div>
     <div class="grid grid-2" style="margin-bottom:16px;">
       <div class="card">
         <h3>Live Exchange Position</h3>
@@ -864,10 +886,10 @@ async function loadBacktester() {
     chart.data.trades = btTrades;
     chart.data.long_params = comb?.long_params || null;
     chart.data.short_params = comb?.short_params || null;
-    _lastChartPayload = chart.data;
-    renderBacktesterChart(chart.data);
+    _chartPayloads.bt = chart.data;
+    renderCandleChart('bt', chart.data);
   } else {
-    _lastChartPayload = null;
+    _chartPayloads.bt = null;
     document.getElementById('bt-chart-subtitle').textContent = chart.data?.error || 'Chart unavailable';
     const canvas = document.getElementById('bt-chart-canvas');
     const ctx = canvas.getContext('2d');
@@ -881,21 +903,33 @@ async function loadBacktester() {
   }
 }
 
-let _btChartView = { count: 180, rightOffset: 0 };
-let _btChartEventsBound = false;
+const _chartViews = {};
+const _chartPayloads = {};
+const _chartEventsBound = {};
+let _cachedWinningParams = { long_params: null, short_params: null, fast_period: 5, slow_period: 12 };
 
-function renderBacktesterChart(payload) {
-  const canvas = document.getElementById('bt-chart-canvas');
-  const tooltip = document.getElementById('bt-chart-tooltip');
-  const all = payload.candles;
+function renderCandleChart(prefix, payload) {
+  const canvas = document.getElementById(`${prefix}-chart-canvas`);
+  const tooltip = document.getElementById(`${prefix}-chart-tooltip`);
+  if (!canvas || !payload || !Array.isArray(payload.candles) || payload.candles.length === 0) return;
+  const all = payload.candles.map(c => ({
+    ts: c.ts,
+    o: c.o ?? c.open,
+    h: c.h ?? c.high,
+    l: c.l ?? c.low,
+    c: c.c ?? c.close,
+    ema_fast: c.ema_fast,
+    ema_slow: c.ema_slow,
+  }));
   const total = all.length;
-  if (total === 0) return;
+  if (!_chartViews[prefix]) _chartViews[prefix] = { count: 180, rightOffset: 0 };
+  const view = _chartViews[prefix];
 
-  const count = Math.max(20, Math.min(total, Math.round(_btChartView.count)));
+  const count = Math.max(20, Math.min(total, Math.round(view.count)));
   const maxOffset = Math.max(0, total - count);
-  const rightOffset = Math.max(0, Math.min(maxOffset, Math.round(_btChartView.rightOffset)));
-  _btChartView.count = count;
-  _btChartView.rightOffset = rightOffset;
+  const rightOffset = Math.max(0, Math.min(maxOffset, Math.round(view.rightOffset)));
+  view.count = count;
+  view.rightOffset = rightOffset;
 
   const endIdx = total - rightOffset;
   const startIdx = Math.max(0, endIdx - count);
@@ -1162,11 +1196,12 @@ function renderBacktesterChart(payload) {
   }
 
   const last = candles[candles.length - 1];
-  document.getElementById('bt-chart-subtitle').textContent =
-    `${payload.winning_candidate_id || 'Combined L+S'} | ${candles.length}/${payload.total_candles} bars`;
-  document.getElementById('bt-chart-meta').innerHTML = `
-    <span style="color:#38bdf8;">&#9644; Safety EMA Fast (${payload.fast_period}): ${fmtNum(last.ema_fast, 2)}</span>
-    <span style="color:#f59e0b;">&#9644; Safety EMA Slow (${payload.slow_period}): ${fmtNum(last.ema_slow, 2)}</span>
+  const subEl = document.getElementById(`${prefix}-chart-subtitle`);
+  if (subEl) subEl.textContent = `${payload.winning_candidate_id || 'Combined L+S'} | ${candles.length}/${payload.total_candles || total} bars`;
+  const metaEl = document.getElementById(`${prefix}-chart-meta`);
+  if (metaEl) metaEl.innerHTML = `
+    <span style="color:#38bdf8;">&#9644; Safety EMA Fast (${payload.fast_period || 5}): ${fmtNum(last.ema_fast, 2)}</span>
+    <span style="color:#f59e0b;">&#9644; Safety EMA Slow (${payload.slow_period || 12}): ${fmtNum(last.ema_slow, 2)}</span>
     ${stratIndicators.join('')}
     <span style="color:#22c55e;">&#9650; Long</span>
     <span style="color:#f97316;">&#9660; Short</span>
@@ -1182,48 +1217,53 @@ function renderBacktesterChart(payload) {
       const c = candles[idx];
       const dt = new Date(c.ts > 1e12 ? c.ts : c.ts * 1000).toISOString().replace('T', ' ').slice(0, 16) + 'Z';
       tooltip.style.display = 'block';
-      tooltip.innerHTML = `${dt} | O:${c.o.toFixed(1)} H:${c.h.toFixed(1)} L:${c.l.toFixed(1)} C:${c.c.toFixed(1)} | EMA(${payload.fast_period}):${c.ema_fast.toFixed(1)} EMA(${payload.slow_period}):${c.ema_slow.toFixed(1)}`;
+      tooltip.innerHTML = `${dt} | O:${c.o.toFixed(1)} H:${c.h.toFixed(1)} L:${c.l.toFixed(1)} C:${c.c.toFixed(1)}` +
+        (isFinite(c.ema_fast) ? ` | EMA(${payload.fast_period || 5}):${c.ema_fast.toFixed(1)}` : '') +
+        (isFinite(c.ema_slow) ? ` EMA(${payload.slow_period || 12}):${c.ema_slow.toFixed(1)}` : '');
     } else {
       tooltip.style.display = 'none';
     }
   };
   canvas.onmouseleave = () => { tooltip.style.display = 'none'; };
 
-  if (!_btChartEventsBound) {
-    _btChartEventsBound = true;
+  if (!_chartEventsBound[prefix]) {
+    _chartEventsBound[prefix] = true;
     let dragging = false;
     let dragStartX = 0;
     let dragStartOffset = 0;
 
     canvas.addEventListener('wheel', (ev) => {
-      if (!_lastChartPayload) return;
+      const p = _chartPayloads[prefix];
+      if (!p) return;
       ev.preventDefault();
-      const total = _lastChartPayload.candles.length;
+      const v = _chartViews[prefix];
+      const tot = p.candles.length;
       if (Math.abs(ev.deltaX) > Math.abs(ev.deltaY) || ev.shiftKey) {
         const delta = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
-        const barsPerPx = _btChartView.count / Math.max(200, canvas.clientWidth - 86);
-        _btChartView.rightOffset -= delta * barsPerPx * 0.8;
+        const barsPerPx = v.count / Math.max(200, canvas.clientWidth - 86);
+        v.rightOffset -= delta * barsPerPx * 0.8;
       } else {
         const zoomFactor = ev.deltaY > 0 ? 1.15 : 0.87;
-        _btChartView.count = Math.max(20, Math.min(total, _btChartView.count * zoomFactor));
+        v.count = Math.max(20, Math.min(tot, v.count * zoomFactor));
       }
-      renderBacktesterChart(_lastChartPayload);
+      renderCandleChart(prefix, p);
     }, { passive: false });
 
     canvas.addEventListener('mousedown', (ev) => {
-      if (!_lastChartPayload) return;
+      if (!_chartPayloads[prefix]) return;
       dragging = true;
       dragStartX = ev.clientX;
-      dragStartOffset = _btChartView.rightOffset;
+      dragStartOffset = _chartViews[prefix].rightOffset;
       canvas.style.cursor = 'grabbing';
     });
 
     window.addEventListener('mousemove', (ev) => {
-      if (!dragging || !_lastChartPayload) return;
+      if (!dragging || !_chartPayloads[prefix]) return;
       const dx = ev.clientX - dragStartX;
-      const barsPerPx = _btChartView.count / Math.max(200, canvas.clientWidth - 86);
-      _btChartView.rightOffset = dragStartOffset + dx * barsPerPx;
-      renderBacktesterChart(_lastChartPayload);
+      const v = _chartViews[prefix];
+      const barsPerPx = v.count / Math.max(200, canvas.clientWidth - 86);
+      v.rightOffset = dragStartOffset + dx * barsPerPx;
+      renderCandleChart(prefix, _chartPayloads[prefix]);
     });
 
     window.addEventListener('mouseup', () => {
@@ -1234,17 +1274,17 @@ function renderBacktesterChart(payload) {
     });
 
     canvas.addEventListener('dblclick', () => {
-      if (!_lastChartPayload) return;
-      _btChartView = { count: 180, rightOffset: 0 };
-      renderBacktesterChart(_lastChartPayload);
+      if (!_chartPayloads[prefix]) return;
+      _chartViews[prefix] = { count: 180, rightOffset: 0 };
+      renderCandleChart(prefix, _chartPayloads[prefix]);
     });
   }
 }
 
 window.addEventListener('resize', () => {
-  if (_lastChartPayload && document.getElementById('tab-backtester').classList.contains('active')) {
-    renderBacktesterChart(_lastChartPayload);
-  }
+  if (_chartPayloads.bt && document.getElementById('tab-backtester').classList.contains('active')) renderCandleChart('bt', _chartPayloads.bt);
+  if (_chartPayloads.paper && document.getElementById('tab-paper').classList.contains('active')) renderCandleChart('paper', _chartPayloads.paper);
+  if (_chartPayloads.live && document.getElementById('tab-live').classList.contains('active')) renderCandleChart('live', _chartPayloads.live);
 });
 
 async function triggerBacktest() {
@@ -1360,13 +1400,58 @@ async function loadJepa() {
 }
 
 /* ==================== PAPER TRADER ==================== */
+async function ensureWinningParams() {
+  if (_chartPayloads.bt?.long_params || _chartPayloads.bt?.short_params) {
+    return {
+      long_params: _chartPayloads.bt.long_params,
+      short_params: _chartPayloads.bt.short_params,
+      fast_period: _chartPayloads.bt.fast_period || 5,
+      slow_period: _chartPayloads.bt.slow_period || 12,
+    };
+  }
+  if (_cachedWinningParams.long_params || _cachedWinningParams.short_params) {
+    return _cachedWinningParams;
+  }
+  const r = await fetchJson('/api/backtester/results');
+  const comb = r.data?.combined_long_short || null;
+  if (comb) {
+    _cachedWinningParams = {
+      long_params: comb.long_params || null,
+      short_params: comb.short_params || null,
+      fast_period: comb.long_params?.safety_ema_fast || 5,
+      slow_period: comb.long_params?.safety_ema_slow || 12,
+    };
+  }
+  return _cachedWinningParams;
+}
+
 async function loadPaper() {
-  const res = await fetchJson('/api/paper/api/status');
+  const [res, wp] = await Promise.all([
+    fetchJson('/api/paper/api/status'),
+    ensureWinningParams(),
+  ]);
   document.getElementById('paper-json').textContent = fmtJson(res.data);
   const d = res.data || {};
   const posList = d.positions && typeof d.positions === 'object' ? Object.values(d.positions) : [];
   const trades = Array.isArray(d.trade_history) ? d.trade_history : [];
   const mark = typeof d.mark_price === 'number' ? d.mark_price : null;
+
+  if (Array.isArray(d.chart_candles) && d.chart_candles.length > 0) {
+    const lp = wp.long_params || d.active_paper_alternative_params || null;
+    const sp = wp.short_params || null;
+    const payload = {
+      candles: d.chart_candles,
+      total_candles: d.chart_candles.length,
+      winning_candidate_id: d.active_candidate_id || 'Paper Combined L+S',
+      fast_period: lp?.safety_ema_fast || wp.fast_period || 5,
+      slow_period: lp?.safety_ema_slow || wp.slow_period || 12,
+      long_params: lp,
+      short_params: sp,
+      trades,
+    };
+    _chartPayloads.paper = payload;
+    renderCandleChart('paper', payload);
+  }
 
   const realizedPnl = trades.reduce((acc, t) => acc + (Number(t.net_pnl) || 0), 0);
   let unrealizedPnl = 0;
@@ -1459,10 +1544,30 @@ async function loadPaper() {
 
 /* ==================== LIVE TRADER ==================== */
 async function loadLive() {
-  const res = await fetchJson('/api/live/api/status');
+  const [res, wp] = await Promise.all([
+    fetchJson('/api/live/api/status'),
+    ensureWinningParams(),
+  ]);
   document.getElementById('live-json').textContent = fmtJson(res.data);
   const d = res.data || {};
   const la = d.live_account || {};
+
+  if (Array.isArray(d.chart_candles) && d.chart_candles.length > 0) {
+    const lp = wp.long_params || d.active_paper_alternative_params || null;
+    const sp = wp.short_params || null;
+    const payload = {
+      candles: d.chart_candles,
+      total_candles: d.chart_candles.length,
+      winning_candidate_id: d.active_candidate_id || 'Live Combined L+S',
+      fast_period: lp?.safety_ema_fast || wp.fast_period || 5,
+      slow_period: lp?.safety_ema_slow || wp.slow_period || 12,
+      long_params: lp,
+      short_params: sp,
+      trades: Array.isArray(d.trade_history) ? d.trade_history : [],
+    };
+    _chartPayloads.live = payload;
+    renderCandleChart('live', payload);
+  }
 
   const errBanner = document.getElementById('live-error-banner');
   if (la.last_error) {
