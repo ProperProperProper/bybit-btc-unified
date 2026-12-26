@@ -895,12 +895,21 @@ impl PaperTradingBot {
     fn active_jepa_playbook_stand_down_regime(&mut self) -> Option<String> {
         let regime = self.jepa_regime.as_ref()?.regime.as_str();
         let config_path = self.config_root.join("jepa_regime_playbook.json");
-        let path = if config_path.exists() {
-            config_path
-        } else {
-            tr_data::runtime_dir().join("jepa_regime_playbook.json")
+        let runtime_path = tr_data::runtime_dir().join("jepa_regime_playbook.json");
+        let config_mtime = std::fs::metadata(&config_path).and_then(|m| m.modified()).ok();
+        let runtime_mtime = std::fs::metadata(&runtime_path).and_then(|m| m.modified()).ok();
+        let (path, mtime) = match (config_mtime, runtime_mtime) {
+            (Some(cm), Some(rm)) => {
+                if rm >= cm {
+                    (runtime_path, Some(rm))
+                } else {
+                    (config_path, Some(cm))
+                }
+            }
+            (Some(cm), None) => (config_path, Some(cm)),
+            (None, Some(rm)) => (runtime_path, Some(rm)),
+            (None, None) => (runtime_path, None),
         };
-        let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         match mtime {
             Some(current_mtime) => {
                 if self.cached_jepa_playbook_mtime != Some(current_mtime) {

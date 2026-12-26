@@ -334,10 +334,19 @@ fn load_active_jepa_playbook(
     config_root: &std::path::Path,
 ) -> Option<tr_engine::jepa_playbook::JepaRegimePlaybook> {
     let config_path = config_root.join("jepa_regime_playbook.json");
-    let path = if config_path.exists() {
-        config_path
-    } else {
-        tr_data::runtime_dir().join("jepa_regime_playbook.json")
+    let runtime_path = tr_data::runtime_dir().join("jepa_regime_playbook.json");
+    let config_mtime = std::fs::metadata(&config_path).and_then(|m| m.modified()).ok();
+    let runtime_mtime = std::fs::metadata(&runtime_path).and_then(|m| m.modified()).ok();
+    let path = match (config_mtime, runtime_mtime) {
+        (Some(cm), Some(rm)) => {
+            if rm >= cm {
+                runtime_path
+            } else {
+                config_path
+            }
+        }
+        (Some(_), None) => config_path,
+        (None, Some(_)) | (None, None) => runtime_path,
     };
     tr_engine::jepa_playbook::load_jepa_regime_playbook(&path)
 }

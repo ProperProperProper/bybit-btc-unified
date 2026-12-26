@@ -470,6 +470,15 @@ pub fn update_strategy_bag(
     analysis: &JepaAnalysisReport,
     winner: &StagedCandidateReport,
 ) -> Result<StrategyBag, String> {
+    update_strategy_bag_with_short(path, analysis, winner, None)
+}
+
+pub fn update_strategy_bag_with_short(
+    path: &Path,
+    analysis: &JepaAnalysisReport,
+    winner: &StagedCandidateReport,
+    short_params: Option<&AlternativeGridParams>,
+) -> Result<StrategyBag, String> {
     let mut bag = load_strategy_bag(path);
     let risk_adjusted_score = |ret: f64, dd: f64| -> f64 {
         if !ret.is_finite() || !dd.is_finite() {
@@ -518,7 +527,7 @@ pub fn update_strategy_bag(
         max_drawdown: winner.result.max_drawdown,
         improvement: analysis.learned_improvement.clone(),
         params: winner.params.clone(),
-        short_params: None,
+        short_params: short_params.cloned(),
     };
 
     bag.entries.retain(|e| e.strategy_hash != strategy_hash);

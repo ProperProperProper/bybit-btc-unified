@@ -571,10 +571,11 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                 &candles,
                             );
                             let bag_path = strategy_bag_path(&db);
-                            let _ = tr_engine::update_strategy_bag(
+                            let _ = tr_engine::jepa_analyzer::update_strategy_bag_with_short(
                                 &bag_path,
                                 &analysis,
                                 &combined_candidate,
+                                Some(&cls.short_params),
                             );
                             let dominant_regime = analysis
                                 .regime_counts
@@ -1203,12 +1204,20 @@ fn main() -> Result<()> {
         ),
         None => (RunState::Idle, None, None, Vec::new()),
     };
+    let initial_playbook = tr_engine::jepa_playbook::load_jepa_regime_playbook(
+        &tr_data::runtime_dir().join("jepa_regime_playbook.json"),
+    )
+    .or_else(|| {
+        tr_engine::jepa_playbook::load_jepa_regime_playbook(std::path::Path::new(
+            "config/jepa_regime_playbook.json",
+        ))
+    });
     let state = Arc::new(Mutex::new(AppState {
         state: initial_state,
         report: initial_report,
         candles: initial_candles,
         jepa_analysis: initial_jepa,
-        jepa_playbook: None,
+        jepa_playbook: initial_playbook,
         timeframe_comparison: initial_comparison,
         strategy_bag_count: bag_count,
         next_run_at: None,

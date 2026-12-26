@@ -2659,8 +2659,11 @@ pub fn jepa_risk_profile(
                 .and_then(|c| c.get("decision_ts"))
                 .and_then(|v| v.as_i64())
                 .or_else(|| val.get("decision_ts").and_then(|v| v.as_i64()));
-            let causal_ok = available_ts.is_some_and(|ts| ts <= last_ts)
-                && decision_ts.is_some_and(|ts| ts <= last_ts);
+            const MAX_NEURAL_CAPABILITY_AGE_SECS: i64 = 48 * 3600;
+            let causal_ok = available_ts
+                .is_some_and(|ts| ts <= last_ts && last_ts.saturating_sub(ts) <= MAX_NEURAL_CAPABILITY_AGE_SECS)
+                && decision_ts
+                    .is_some_and(|ts| ts <= last_ts && last_ts.saturating_sub(ts) <= MAX_NEURAL_CAPABILITY_AGE_SECS);
             if schema_ok && causal_ok {
                 let cap_obj = tf_cap.or_else(|| val.get("capabilities"));
                 if let Some(cap) = cap_obj {
