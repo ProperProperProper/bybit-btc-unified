@@ -862,6 +862,8 @@ async function loadBacktester() {
       ? comb.result.trades
       : ((res.data?.winner?.result?.trades && Array.isArray(res.data.winner.result.trades)) ? res.data.winner.result.trades : []);
     chart.data.trades = btTrades;
+    chart.data.long_params = comb?.long_params || null;
+    chart.data.short_params = comb?.short_params || null;
     _lastChartPayload = chart.data;
     renderBacktesterChart(chart.data);
   } else {
@@ -978,6 +980,91 @@ function renderBacktesterChart(payload) {
   drawLine('ema_fast', '#38bdf8');
   drawLine('ema_slow', '#f59e0b');
 
+  // Compute & plot winning-strategy entry indicators (EMA / Donchian / ATR bands)
+  function calcEma(series, period) {
+    const p = Math.max(1, Math.round(period));
+    const k = 2 / (p + 1);
+    const out = new Array(series.length).fill(NaN);
+    let ema = series[0];
+    for (let i = 0; i < series.length; i++) {
+      ema = i === 0 ? series[i] : (series[i] * k + ema * (1 - k));
+      out[i] = ema;
+    }
+    return out;
+  }
+  function calcAtr(bars, period) {
+    const p = Math.max(1, Math.round(period));
+    const out = new Array(bars.length).fill(NaN);
+    let atr = 0;
+    for (let i = 0; i < bars.length; i++) {
+      const prevC = i > 0 ? bars[i - 1].c : bars[i].o;
+      const tr = Math.max(bars[i].h - bars[i].l, Math.abs(bars[i].h - prevC), Math.abs(bars[i].l - prevC));
+      atr = i === 0 ? tr : ((atr * (p - 1) + tr) / p);
+      out[i] = atr;
+    }
+    return out;
+  }
+  function drawSeries(arr, color, dashed, width) {
+    ctx.save();
+    ctx.strokeStyle = color;
+    ctx.lineWidth = width || 1.3;
+    if (dashed) ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < candles.length; i++) {
+      const v = arr[startIdx + i];
+      if (!isFinite(v)) continue;
+      const x = xOf(i), y = yOf(v);
+      if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+    }
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  const stratIndicators = [];
+  const primaryEntries = payload.long_params?.entries || payload.short_params?.entries || [];
+  if (Array.isArray(primaryEntries) && primaryEntries.length > 0) {
+    const closesAll = all.map(b => b.c);
+    for (const ent of primaryEntries) {
+      if (ent.CustomExpression) {
+        const ce = ent.CustomExpression;
+        const ef = calcEma(closesAll, ce.fast_period || 7);
+        const es = calcEma(closesAll, ce.slow_period || 13);
+        drawSeries(ef, '#a855f7', false, 1.4);
+        drawSeries(es, '#ec4899', false, 1.4);
+        if (ce.atr_period && ce.threshold) {
+          const atr = calcAtr(all, ce.atr_period);
+          const upper = es.map((v, i) => v + atr[i] * ce.threshold);
+          const lower = es.map((v, i) => v - atr[i] * ce.threshold);
+          drawSeries(upper, 'rgba(168,85,247,0.45)', true, 1.1);
+          drawSeries(lower, 'rgba(168,85,247,0.45)', true, 1.1);
+          stratIndicators.push(`<span style="color:#a855f7;">&#9644; Entry EMA(${ce.fast_period}/${ce.slow_period}) &plusmn; ${Number(ce.threshold).toFixed(2)}&times;ATR(${ce.atr_period})</span>`);
+        } else {
+          stratIndicators.push(`<span style="color:#a855f7;">&#9644; Entry EMA(${ce.fast_period}/${ce.slow_period})</span>`);
+        }
+      } else if (ent.Breakout) {
+        const lb = Math.max(2, Math.round(ent.Breakout.lookback || 20));
+        const hi = all.map((_, i) => {
+          let m = -Infinity;
+          for (let j = Math.max(0, i - lb); j < i; j++) if (all[j].h > m) m = all[j].h;
+          return isFinite(m) ? m : NaN;
+        });
+        const lo = all.map((_, i) => {
+          let m = Infinity;
+          for (let j = Math.max(0, i - lb); j < i; j++) if (all[j].l < m) m = all[j].l;
+          return isFinite(m) ? m : NaN;
+        });
+        drawSeries(hi, 'rgba(168,85,247,0.75)', true, 1.2);
+        drawSeries(lo, 'rgba(168,85,247,0.75)', true, 1.2);
+        stratIndicators.push(`<span style="color:#a855f7;">&#9476; Donchian(${lb})</span>`);
+      } else if (ent.EmaSlope || ent.MeanReversion) {
+        const ep = (ent.EmaSlope || ent.MeanReversion).ema_period || 20;
+        drawSeries(calcEma(closesAll, ep), '#a855f7', false, 1.4);
+        stratIndicators.push(`<span style="color:#a855f7;">&#9644; Entry EMA(${ep})</span>`);
+      }
+    }
+  }
+
   // Plot backtester trades (entries, exits, and entry->exit connectors)
   const trades = Array.isArray(payload.trades) ? payload.trades : [];
   if (trades.length > 0 && candles.length > 0) {
@@ -1051,8 +1138,9 @@ function renderBacktesterChart(payload) {
   document.getElementById('bt-chart-subtitle').textContent =
     `${payload.winning_candidate_id || 'Combined L+S'} | ${candles.length}/${payload.total_candles} bars`;
   document.getElementById('bt-chart-meta').innerHTML = `
-    <span style="color:#38bdf8;">&#9644; EMA Fast (${payload.fast_period}): ${fmtNum(last.ema_fast, 2)}</span>
-    <span style="color:#f59e0b;">&#9644; EMA Slow (${payload.slow_period}): ${fmtNum(last.ema_slow, 2)}</span>
+    <span style="color:#38bdf8;">&#9644; Safety EMA Fast (${payload.fast_period}): ${fmtNum(last.ema_fast, 2)}</span>
+    <span style="color:#f59e0b;">&#9644; Safety EMA Slow (${payload.slow_period}): ${fmtNum(last.ema_slow, 2)}</span>
+    ${stratIndicators.join('')}
     <span style="color:#22c55e;">&#9650; Long</span>
     <span style="color:#f97316;">&#9660; Short</span>
     <span>&#9679; Exit (${trades.length} trades)</span>
