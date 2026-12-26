@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprehensive stress tester for bybit-btc-paper-trader & bybit-btc-backtester."""
+"""Comprehensive stress tester for bybit-btc-unified."""
 
 import http.server
 import json
@@ -98,38 +98,47 @@ def main():
     st_p, _ = http_get("http://127.0.0.1:8787/")
     results.append(("live paper_bot (:8787)", st_p == 200, f"status={st_p}"))
 
-    # 4. Hot-load buy_signal from mock backtester
-    print("[4/6] Stress testing hot-load buy_signal ...")
-    srv, hits = make_mock_server(18788, buy_signal=True, strat_name="MOCK_BUY_STRAT")
-    with tempfile.TemporaryDirectory() as tmp:
-        r = run_cmd(
-            [str(PAPER_BIN), "--config-root", tmp, "--once"],
-            env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": HOME_DIR, "BACKTESTER_URL": "http://127.0.0.1:18788/results"},
+    if not PAPER_BIN.exists():
+        msg = (
+            f"paper_bot binary not found at {PAPER_ROOT / 'target/release/paper_bot'} "
+            f"or {PAPER_ROOT / 'target/debug/paper_bot'}. "
+            "Build it first with: cargo build --bin paper_bot (or --release)"
         )
-    srv.shutdown()
-    ok = r.returncode == 0 and "/signal" in hits and "/results" in hits
-    results.append(("hot-load buy_signal", ok, f"exit={r.returncode} hits={len(hits)}"))
+        print(f"ERROR: {msg}", file=sys.stderr)
+        results.append(("paper_bot binary check (steps 4-6)", False, msg))
+    else:
+        # 4. Hot-load buy_signal from mock backtester
+        print("[4/6] Stress testing hot-load buy_signal ...")
+        srv, hits = make_mock_server(18788, buy_signal=True, strat_name="MOCK_BUY_STRAT")
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_cmd(
+                [str(PAPER_BIN), "--config-root", tmp, "--once"],
+                env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": HOME_DIR, "BACKTESTER_URL": "http://127.0.0.1:18788/results"},
+            )
+        srv.shutdown()
+        ok = r.returncode == 0 and "/signal" in hits and "/results" in hits
+        results.append(("hot-load buy_signal", ok, f"exit={r.returncode} hits={len(hits)}"))
 
-    # 5. Hot-load close_signal from mock backtester
-    print("[5/6] Stress testing hot-load close_signal ...")
-    srv, hits = make_mock_server(18789, close_signal=True, strat_name="MOCK_EXIT_STRAT")
-    with tempfile.TemporaryDirectory() as tmp:
-        r = run_cmd(
-            [str(PAPER_BIN), "--config-root", tmp, "--once"],
-            env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": HOME_DIR, "BACKTESTER_URL": "http://127.0.0.1:18789/results"},
-        )
-    srv.shutdown()
-    ok = r.returncode == 0 and "/signal" in hits and "/results" in hits
-    results.append(("hot-load close_signal", ok, f"exit={r.returncode} hits={len(hits)}"))
+        # 5. Hot-load close_signal from mock backtester
+        print("[5/6] Stress testing hot-load close_signal ...")
+        srv, hits = make_mock_server(18789, close_signal=True, strat_name="MOCK_EXIT_STRAT")
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_cmd(
+                [str(PAPER_BIN), "--config-root", tmp, "--once"],
+                env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": HOME_DIR, "BACKTESTER_URL": "http://127.0.0.1:18789/results"},
+            )
+        srv.shutdown()
+        ok = r.returncode == 0 and "/signal" in hits and "/results" in hits
+        results.append(("hot-load close_signal", ok, f"exit={r.returncode} hits={len(hits)}"))
 
-    # 6. Fallback when backtester is unreachable
-    print("[6/6] Stress testing backtester-unreachable fallback ...")
-    with tempfile.TemporaryDirectory() as tmp:
-        r = run_cmd(
-            [str(PAPER_BIN), "--config-root", tmp, "--once"],
-            env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": HOME_DIR, "BACKTESTER_URL": "http://127.0.0.1:18799/results"},
-        )
-    results.append(("unreachable backtester fallback", r.returncode == 0, f"exit={r.returncode}"))
+        # 6. Fallback when backtester is unreachable
+        print("[6/6] Stress testing backtester-unreachable fallback ...")
+        with tempfile.TemporaryDirectory() as tmp:
+            r = run_cmd(
+                [str(PAPER_BIN), "--config-root", tmp, "--once"],
+                env={"PATH": "/usr/bin:/bin:/opt/homebrew/bin", "HOME": HOME_DIR, "BACKTESTER_URL": "http://127.0.0.1:18799/results"},
+            )
+        results.append(("unreachable backtester fallback", r.returncode == 0, f"exit={r.returncode}"))
 
     print("\n=== STRESS TEST SUMMARY ===")
     failed = 0

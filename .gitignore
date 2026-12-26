@@ -11,4 +11,5 @@ __pycache__/
 *.sqlite3-shm
 *.jsonl
 config/latest_backtest_report.json
+config/jepa_regime_playbook.json
 .env

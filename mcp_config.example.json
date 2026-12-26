@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "bybit-btc-unified": {
-      "command": "/Users/local.local/Projects/bybit-btc-unified/target/release/bybit_mcp",
+      "command": "/path/to/bybit-btc-unified/target/release/bybit_mcp",
       "args": [],
       "env": {
         "BACKTESTER_URL": "http://127.0.0.1:8788",

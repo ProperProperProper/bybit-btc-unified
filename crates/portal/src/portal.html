@@ -143,6 +143,8 @@
     display: flex;
     align-items: center;
     justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
   }
 
   .pipeline {
@@ -235,7 +237,7 @@
     display: grid;
     grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
     gap: 10px;
-    margin-bottom: 12px;
+    margin-bottom: 14px;
   }
   .kv {
     background: var(--panel-2);
@@ -270,20 +272,68 @@
     color: #cbd5e1;
   }
 
-  .matrix-table {
+  .table-wrap {
+    overflow-x: auto;
+  }
+  .matrix-table, .data-table {
     width: 100%;
     border-collapse: collapse;
     font-family: var(--mono);
     font-size: 12px;
   }
-  .matrix-table th, .matrix-table td {
+  .matrix-table th, .matrix-table td,
+  .data-table th, .data-table td {
     border: 1px solid var(--border);
-    padding: 8px 10px;
-    text-align: center;
+    padding: 7px 10px;
+    text-align: left;
   }
-  .matrix-table th {
+  .matrix-table th, .matrix-table td { text-align: center; }
+  .matrix-table th, .data-table th {
     background: var(--panel-2);
     color: var(--muted);
+    font-weight: 600;
+    white-space: nowrap;
+  }
+  .data-table tbody tr:hover { background: rgba(56, 189, 248, 0.05); }
+  .num { text-align: right !important; }
+  .pos { color: var(--green); }
+  .neg { color: var(--red); }
+
+  .chart-wrap {
+    position: relative;
+    width: 100%;
+    background: #090d14;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+  #bt-chart-canvas {
+    display: block;
+    width: 100%;
+    height: 340px;
+  }
+  .chart-meta {
+    display: flex;
+    gap: 14px;
+    flex-wrap: wrap;
+    font-family: var(--mono);
+    font-size: 11px;
+    color: var(--muted);
+    margin-top: 8px;
+  }
+  .chart-tooltip {
+    position: absolute;
+    top: 10px;
+    left: 12px;
+    background: rgba(17, 24, 39, 0.92);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 6px 10px;
+    font-family: var(--mono);
+    font-size: 11px;
+    pointer-events: none;
+    display: none;
+    color: var(--text);
   }
 
   .badge {
@@ -298,6 +348,18 @@
   .badge.err { background: rgba(239, 68, 68, 0.16); color: var(--red); }
   .badge.warn { background: rgba(245, 158, 11, 0.16); color: var(--amber); }
   .badge.info { background: rgba(56, 189, 248, 0.16); color: var(--accent); }
+  .badge.purple { background: rgba(167, 139, 250, 0.16); color: var(--purple); }
+
+  .banner-err {
+    background: rgba(239, 68, 68, 0.12);
+    border: 1px solid rgba(239, 68, 68, 0.45);
+    color: #fca5a5;
+    padding: 10px 14px;
+    border-radius: 8px;
+    font-family: var(--mono);
+    font-size: 12px;
+    margin-bottom: 14px;
+  }
 
   .toast {
     position: fixed;
@@ -312,8 +374,9 @@
     font-family: var(--mono);
     display: none;
     z-index: 100;
-    max-width: 420px;
+    max-width: 440px;
   }
+  .toast.err { border-color: var(--red); color: #fca5a5; }
 
   iframe.pdf-frame {
     width: 100%;
@@ -443,12 +506,23 @@
         <button onclick="loadBacktester()">&#x21bb; Reload Backtester</button>
         <a class="btn" id="native-backtester-link" href="http://127.0.0.1:8788" target="_blank" rel="noopener">&#x2197; Open Full Native Chart</a>
       </div>
-      <span class="muted">Endpoints: /status, /results, /signal, /history</span>
+      <span class="muted">Endpoints: /status, /results, /signal, /chart, /history</span>
     </div>
     <div class="kv-grid" id="bt-summary"></div>
+    <div class="card" style="margin-bottom:16px;">
+      <h3>
+        <span>BTCUSDT Candlestick + Safety EMA Chart (/chart)</span>
+        <span class="muted" id="bt-chart-subtitle">Loading chart...</span>
+      </h3>
+      <div class="chart-wrap">
+        <canvas id="bt-chart-canvas"></canvas>
+        <div class="chart-tooltip" id="bt-chart-tooltip"></div>
+      </div>
+      <div class="chart-meta" id="bt-chart-meta"></div>
+    </div>
     <div class="grid grid-2">
       <div class="card">
-        <h3>Status &amp; Active Signal</h3>
+        <h3>Status (/status)</h3>
         <pre class="json" id="bt-status-json">Loading...</pre>
       </div>
       <div class="card">
@@ -472,22 +546,32 @@
       <div class="btn-group">
         <button onclick="loadJepa()">&#x21bb; Reload JEPA &amp; Playbook</button>
       </div>
-      <span class="muted">Endpoints: /api/backtester/analysis &amp; /api/backtester/playbook</span>
+      <span class="muted">Endpoints: /api/backtester/playbook &amp; /api/backtester/analysis</span>
     </div>
     <div class="kv-grid" id="jepa-summary"></div>
-    <div class="grid grid-2">
+    <div class="grid grid-2" style="margin-bottom:16px;">
       <div class="card">
         <h3>4&times;4 Markov Transition Matrix</h3>
-        <div id="markov-matrix-wrap"><span class="muted">Loading matrix...</span></div>
+        <div class="table-wrap" id="markov-matrix-wrap"><span class="muted">Loading matrix...</span></div>
       </div>
       <div class="card">
-        <h3>Playbook &amp; STAND_DOWN Status</h3>
-        <pre class="json" id="jepa-playbook-json">Loading...</pre>
+        <h3>JEPA Analysis Summary</h3>
+        <div id="jepa-analysis-summary" class="muted">Loading analysis...</div>
       </div>
     </div>
-    <div class="card" style="margin-top:16px;">
-      <h3>Full Analysis Payload (/analysis)</h3>
-      <pre class="json" id="jepa-analysis-json">Loading...</pre>
+    <div class="card" style="margin-bottom:16px;">
+      <h3>Per-Regime Dynamics &amp; Specialist Table (/playbook)</h3>
+      <div class="table-wrap" id="jepa-specialists-wrap"><span class="muted">Loading playbook...</span></div>
+    </div>
+    <div class="grid grid-2">
+      <div class="card">
+        <h3>Raw Playbook (/playbook)</h3>
+        <pre class="json" id="jepa-playbook-json">Loading...</pre>
+      </div>
+      <div class="card">
+        <h3>Raw Analysis (/analysis)</h3>
+        <pre class="json" id="jepa-analysis-json">Loading...</pre>
+      </div>
     </div>
   </section>
 
@@ -499,11 +583,25 @@
         <button class="danger" onclick="postAction('/api/paper/api/stop', 'Paper Trader Stop', loadPaper)">&#9632; Stop Paper Bot</button>
         <button onclick="loadPaper()">&#x21bb; Reload Paper</button>
       </div>
-      <span class="muted">Upstream: /api/paper/api/status</span>
+      <span class="badge info">COMBINED LONG + SHORT</span>
     </div>
     <div class="kv-grid" id="paper-summary"></div>
+    <div class="card" style="margin-bottom:16px;">
+      <h3>Active Strategy Parameters</h3>
+      <div id="paper-strategy-info" class="muted">Loading...</div>
+    </div>
+    <div class="grid grid-2" style="margin-bottom:16px;">
+      <div class="card">
+        <h3>Open Positions</h3>
+        <div class="table-wrap" id="paper-positions-wrap"><span class="muted">Loading...</span></div>
+      </div>
+      <div class="card">
+        <h3>Recent Trades (Last 20)</h3>
+        <div class="table-wrap" id="paper-trades-wrap"><span class="muted">Loading...</span></div>
+      </div>
+    </div>
     <div class="card">
-      <h3>Paper Trader Snapshot (/api/paper/api/status)</h3>
+      <h3>Raw Paper Snapshot (/api/paper/api/status)</h3>
       <pre class="json" id="paper-json">Loading...</pre>
     </div>
   </section>
@@ -520,9 +618,20 @@
       </div>
       <span class="muted">Upstream: /api/live/api/status</span>
     </div>
+    <div id="live-error-banner"></div>
     <div class="kv-grid" id="live-summary"></div>
+    <div class="grid grid-2" style="margin-bottom:16px;">
+      <div class="card">
+        <h3>Live Exchange Position</h3>
+        <div class="table-wrap" id="live-position-wrap"><span class="muted">Loading...</span></div>
+      </div>
+      <div class="card">
+        <h3>Recent Live Orders</h3>
+        <div class="table-wrap" id="live-orders-wrap"><span class="muted">Loading...</span></div>
+      </div>
+    </div>
     <div class="card">
-      <h3>Live Trader Snapshot (/api/live/api/status)</h3>
+      <h3>Raw Live Snapshot (/api/live/api/status)</h3>
       <pre class="json" id="live-json">Loading...</pre>
     </div>
   </section>
@@ -569,12 +678,13 @@ tabs.forEach(btn => {
   });
 });
 
-function showToast(msg) {
+function showToast(msg, isErr) {
   const el = document.getElementById('toast');
   el.textContent = msg;
+  el.className = 'toast' + (isErr ? ' err' : '');
   el.style.display = 'block';
   clearTimeout(window._toastTimer);
-  window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 3500);
+  window._toastTimer = setTimeout(() => { el.style.display = 'none'; }, 4000);
 }
 
 async function fetchJson(url, opts) {
@@ -595,6 +705,22 @@ function fmtJson(obj) {
   return JSON.stringify(obj, null, 2);
 }
 
+function fmtUsd(v) {
+  if (typeof v !== 'number' || !isFinite(v)) return '--';
+  const sign = v < 0 ? '-' : '';
+  return sign + '$' + Math.abs(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+function fmtPct(v) {
+  if (typeof v !== 'number' || !isFinite(v)) return '--';
+  return (v >= 0 ? '+' : '') + v.toFixed(2) + '%';
+}
+
+function fmtNum(v, dec = 2) {
+  if (typeof v !== 'number' || !isFinite(v)) return '--';
+  return v.toFixed(dec);
+}
+
 function kvCard(label, val, badgeClass) {
   const display = badgeClass
     ? `<span class="badge ${badgeClass}">${escapeHtml(String(val))}</span>`
@@ -603,7 +729,11 @@ function kvCard(label, val, badgeClass) {
 }
 
 function escapeHtml(s) {
-  return s.replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function normRegime(s) {
+  return String(s || '').trim().toLowerCase().replace(/[_-]+/g, ' ').replace(/\s+/g, ' ');
 }
 
 async function loadHealth() {
@@ -642,12 +772,16 @@ function updatePill(key, info) {
   document.getElementById('lat-' + key).textContent = info.ok ? (info.latency_ms + 'ms') : 'down';
 }
 
+/* ==================== BACKTESTER + CANVAS CHART ==================== */
+let _lastChartPayload = null;
+
 async function loadBacktester() {
-  const [st, sig, res, hist] = await Promise.all([
+  const [st, sig, res, hist, chart] = await Promise.all([
     fetchJson('/api/backtester/status'),
     fetchJson('/api/backtester/signal'),
     fetchJson('/api/backtester/results'),
     fetchJson('/api/backtester/history'),
+    fetchJson('/api/backtester/chart'),
   ]);
   document.getElementById('bt-status-json').textContent = fmtJson(st.data);
   document.getElementById('bt-signal-json').textContent = fmtJson(sig.data);
@@ -656,18 +790,176 @@ async function loadBacktester() {
 
   const d = st.data || {};
   const sg = sig.data || {};
+  const rs = res.data || {};
+  const stateName = st.ok ? (d.state || 'unknown') : 'offline';
+  const stateBadge = stateName === 'running' ? 'warn' : (stateName === 'complete' || stateName === 'idle' ? 'ok' : 'err');
+  const stateDetail = stateName === 'running' && d.stage
+    ? `running (${d.stage} ${d.completed ?? 0}/${d.total ?? 0})`
+    : stateName;
+
+  const sigLabel = sg.long_signal ? 'LONG ENTRY'
+    : sg.short_signal ? 'SHORT ENTRY'
+    : sg.close_signal ? 'EXIT'
+    : (sg.direction ? sg.direction.toUpperCase() : '--');
+  const sigBadge = sg.long_signal ? 'ok' : (sg.short_signal ? 'warn' : 'info');
+  const intervalMin = sg.interval_minutes ?? sg.interval ?? rs.window?.interval_minutes ?? '--';
+  const comb = rs.combined_long_short;
+
   document.getElementById('bt-summary').innerHTML = [
-    kvCard('Running', d.running ?? d.status ?? (st.ok ? 'idle' : 'offline'), d.running ? 'warn' : (st.ok ? 'ok' : 'err')),
-    kvCard('Signal', sg.signal ?? sg.direction ?? sg.action ?? '--', 'info'),
-    kvCard('Interval', d.interval ?? sg.interval ?? '--'),
-    kvCard('History Runs', Array.isArray(hist.data) ? hist.data.length : (hist.data?.runs?.length ?? '--')),
+    kvCard('Engine State', stateDetail, stateBadge),
+    kvCard('Signal / Dir', sigLabel, sigBadge),
+    kvCard('Combined L+S', sg.combined_active ? 'ACTIVE' : (comb ? 'READY' : 'WAITING'), sg.combined_active || comb ? 'ok' : 'warn'),
+    kvCard('Interval', intervalMin !== '--' ? intervalMin + 'm' : '--'),
+    kvCard('Last Close', typeof sg.close === 'number' ? fmtUsd(sg.close) : '--'),
+    kvCard('History Runs', Array.isArray(hist.data) ? hist.data.length : '--'),
   ].join('');
+
+  if (chart.ok && chart.data && Array.isArray(chart.data.candles) && chart.data.candles.length > 0) {
+    _lastChartPayload = chart.data;
+    renderBacktesterChart(chart.data);
+  } else {
+    _lastChartPayload = null;
+    document.getElementById('bt-chart-subtitle').textContent = chart.data?.error || 'Chart unavailable';
+    const canvas = document.getElementById('bt-chart-canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = canvas.clientWidth || 800;
+    canvas.height = 340;
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#8b9bb4';
+    ctx.font = '13px monospace';
+    ctx.fillText('No chart candles available from /api/backtester/chart yet.', 20, 40);
+    document.getElementById('bt-chart-meta').innerHTML = '';
+  }
 }
+
+function renderBacktesterChart(payload) {
+  const canvas = document.getElementById('bt-chart-canvas');
+  const tooltip = document.getElementById('bt-chart-tooltip');
+  const candles = payload.candles.slice(-180);
+  const dpr = window.devicePixelRatio || 1;
+  const W = canvas.clientWidth || 900;
+  const H = 340;
+  canvas.width = W * dpr;
+  canvas.height = H * dpr;
+  const ctx = canvas.getContext('2d');
+  ctx.scale(dpr, dpr);
+
+  const padL = 14, padR = 72, padT = 18, padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  let minP = Infinity, maxP = -Infinity;
+  for (const c of candles) {
+    if (c.l < minP) minP = c.l;
+    if (c.h > maxP) maxP = c.h;
+    if (isFinite(c.ema_fast)) { minP = Math.min(minP, c.ema_fast); maxP = Math.max(maxP, c.ema_fast); }
+    if (isFinite(c.ema_slow)) { minP = Math.min(minP, c.ema_slow); maxP = Math.max(maxP, c.ema_slow); }
+  }
+  const span = Math.max(1e-6, maxP - minP);
+  minP -= span * 0.05;
+  maxP += span * 0.05;
+  const yOf = p => padT + (1 - (p - minP) / (maxP - minP)) * plotH;
+  const step = plotW / candles.length;
+  const xOf = i => padL + i * step + step * 0.5;
+
+  ctx.clearRect(0, 0, W, H);
+
+  // Horizontal grid + price axis
+  ctx.strokeStyle = '#1e293b';
+  ctx.fillStyle = '#8b9bb4';
+  ctx.font = '11px ui-monospace, monospace';
+  ctx.lineWidth = 1;
+  for (let g = 0; g <= 5; g++) {
+    const p = minP + (maxP - minP) * (g / 5);
+    const y = yOf(p);
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(W - padR, y);
+    ctx.stroke();
+    ctx.fillText(p.toFixed(0), W - padR + 6, y + 4);
+  }
+
+  // Candlesticks
+  const bodyW = Math.max(1.5, step * 0.62);
+  for (let i = 0; i < candles.length; i++) {
+    const c = candles[i];
+    const x = xOf(i);
+    const up = c.c >= c.o;
+    const color = up ? '#22c55e' : '#ef4444';
+    ctx.strokeStyle = color;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(x, yOf(c.h));
+    ctx.lineTo(x, yOf(c.l));
+    ctx.stroke();
+    const yO = yOf(c.o), yC = yOf(c.c);
+    const top = Math.min(yO, yC);
+    const h = Math.max(1, Math.abs(yC - yO));
+    ctx.fillRect(x - bodyW / 2, top, bodyW, h);
+  }
+
+  // EMA lines
+  function drawLine(key, color) {
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    let started = false;
+    for (let i = 0; i < candles.length; i++) {
+      const v = candles[i][key];
+      if (!isFinite(v)) continue;
+      const x = xOf(i), y = yOf(v);
+      if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+    }
+    ctx.stroke();
+  }
+  drawLine('ema_fast', '#38bdf8');
+  drawLine('ema_slow', '#f59e0b');
+
+  // Time labels
+  ctx.fillStyle = '#8b9bb4';
+  for (let i = 0; i < candles.length; i += Math.max(1, Math.floor(candles.length / 6))) {
+    const ts = candles[i].ts;
+    const d = new Date(ts > 1e12 ? ts : ts * 1000);
+    const lbl = (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+    ctx.fillText(lbl, xOf(i) - 24, H - 8);
+  }
+
+  const last = candles[candles.length - 1];
+  document.getElementById('bt-chart-subtitle').textContent =
+    `${payload.winning_candidate_id || 'Combined L+S'} | ${candles.length}/${payload.total_candles} bars`;
+  document.getElementById('bt-chart-meta').innerHTML = `
+    <span style="color:#38bdf8;">&#9644; EMA Fast (${payload.fast_period}): ${fmtNum(last.ema_fast, 2)}</span>
+    <span style="color:#f59e0b;">&#9644; EMA Slow (${payload.slow_period}): ${fmtNum(last.ema_slow, 2)}</span>
+    <span>Last Close: ${fmtUsd(last.c)}</span>
+  `;
+
+  canvas.onmousemove = (ev) => {
+    const rect = canvas.getBoundingClientRect();
+    const mx = ev.clientX - rect.left;
+    const idx = Math.floor((mx - padL) / step);
+    if (idx >= 0 && idx < candles.length) {
+      const c = candles[idx];
+      const dt = new Date(c.ts > 1e12 ? c.ts : c.ts * 1000).toISOString().replace('T', ' ').slice(0, 16) + 'Z';
+      tooltip.style.display = 'block';
+      tooltip.innerHTML = `${dt} | O:${c.o.toFixed(1)} H:${c.h.toFixed(1)} L:${c.l.toFixed(1)} C:${c.c.toFixed(1)} | EMA(${payload.fast_period}):${c.ema_fast.toFixed(1)} EMA(${payload.slow_period}):${c.ema_slow.toFixed(1)}`;
+    } else {
+      tooltip.style.display = 'none';
+    }
+  };
+  canvas.onmouseleave = () => { tooltip.style.display = 'none'; };
+}
+
+window.addEventListener('resize', () => {
+  if (_lastChartPayload && document.getElementById('tab-backtester').classList.contains('active')) {
+    renderBacktesterChart(_lastChartPayload);
+  }
+});
 
 async function triggerBacktest() {
   await postAction('/api/backtester/start', 'Backtest Triggered', loadBacktester);
 }
 
+/* ==================== JEPA & PLAYBOOK ==================== */
 async function loadJepa() {
   const [an, pb] = await Promise.all([
     fetchJson('/api/backtester/analysis'),
@@ -676,35 +968,43 @@ async function loadJepa() {
   document.getElementById('jepa-analysis-json').textContent = fmtJson(an.data);
   document.getElementById('jepa-playbook-json').textContent = fmtJson(pb.data);
 
-  const a = (an.data && an.data.jepa_analysis) || an.data || {};
-  const p = pb.data || {};
-  const standDown = p.stand_down ?? a.stand_down ?? (p.action === 'STAND_DOWN') ?? false;
-  const regime = a.regime ?? a.current_regime ?? p.regime ?? '--';
-  const conviction = a.conviction ?? p.conviction ?? '--';
-  const uncertainty = a.uncertainty ?? p.uncertainty ?? '--';
+  const analysis = an.data?.jepa_analysis || null;
+  const bagCount = an.data?.strategy_bag_count ?? (Array.isArray(an.data?.strategy_bag) ? an.data.strategy_bag.length : '--');
+  const playbook = (pb.ok && pb.data && typeof pb.data === 'object') ? pb.data : null;
+  const regimes = Array.isArray(playbook?.regimes) ? playbook.regimes : [];
+  const currentRegime = playbook?.current_regime || '--';
+  const curEntry = regimes.find(r => normRegime(r.regime) === normRegime(currentRegime));
+  const standDown = curEntry ? String(curEntry.recommended_action || '').trim().toUpperCase() === 'STAND_DOWN' : false;
 
   document.getElementById('jepa-summary').innerHTML = [
-    kvCard('Regime State', regime, 'info'),
-    kvCard('Conviction', typeof conviction === 'number' ? conviction.toFixed(3) : conviction),
-    kvCard('Uncertainty', typeof uncertainty === 'number' ? uncertainty.toFixed(3) : uncertainty),
-    kvCard('STAND_DOWN', standDown ? 'ACTIVE (HALT)' : 'CLEAR', standDown ? 'err' : 'ok'),
+    kvCard('Current Regime', currentRegime, 'info'),
+    kvCard('STAND_DOWN Gate', standDown ? 'ACTIVE (HALT)' : 'CLEAR', standDown ? 'err' : 'ok'),
+    kvCard('Run / Est. Rem Bars', playbook ? `${playbook.current_regime_run_bars ?? 0} / ${fmtNum(playbook.expected_remaining_bars, 1)}` : '--'),
+    kvCard('Mean Pred Error', analysis ? fmtNum(analysis.mean_prediction_error, 5) : '--'),
+    kvCard('Max Pred Error', analysis ? fmtNum(analysis.max_prediction_error, 5) : '--'),
+    kvCard('Strategy Bag', bagCount),
   ].join('');
 
-  const matrix = a.transition_matrix || a.markov_matrix || p.transition_matrix || p.markov_matrix;
-  const labels = a.regime_labels || ['R0', 'R1', 'R2', 'R3'];
+  // Build 4x4 Markov Transition Matrix from playbook.regimes[].dynamics.transition_probs
   const wrap = document.getElementById('markov-matrix-wrap');
-  if (Array.isArray(matrix) && matrix.length > 0 && Array.isArray(matrix[0])) {
+  if (regimes.length > 0) {
+    const labels = regimes.map(r => r.regime);
     let html = '<table class="matrix-table"><thead><tr><th>From \\ To</th>';
-    for (let j = 0; j < matrix[0].length; j++) {
-      html += `<th>${escapeHtml(String(labels[j] ?? ('S' + j)))}</th>`;
-    }
+    for (const lbl of labels) html += `<th>${escapeHtml(lbl)}</th>`;
     html += '</tr></thead><tbody>';
-    for (let i = 0; i < matrix.length; i++) {
-      html += `<tr><th>${escapeHtml(String(labels[i] ?? ('S' + i)))}</th>`;
-      for (let j = 0; j < matrix[i].length; j++) {
-        const v = Number(matrix[i][j]);
-        const alpha = isFinite(v) ? Math.min(0.65, Math.max(0.05, v * 0.75)) : 0.05;
-        const txt = isFinite(v) ? (v * 100).toFixed(1) + '%' : escapeHtml(String(matrix[i][j]));
+    for (const r of regimes) {
+      const probs = r.dynamics?.transition_probs || {};
+      const isCur = normRegime(r.regime) === normRegime(currentRegime);
+      html += `<tr><th style="${isCur ? 'color:var(--accent);' : ''}">${escapeHtml(r.regime)}${isCur ? ' *' : ''}</th>`;
+      for (const toLbl of labels) {
+        let v = probs[toLbl];
+        if (v === undefined) {
+          const matchKey = Object.keys(probs).find(k => normRegime(k) === normRegime(toLbl));
+          v = matchKey !== undefined ? probs[matchKey] : 0;
+        }
+        const num = Number(v);
+        const alpha = isFinite(num) ? Math.min(0.65, Math.max(0.05, num * 0.75)) : 0.05;
+        const txt = isFinite(num) ? (num * 100).toFixed(1) + '%' : '--';
         html += `<td style="background:rgba(56,189,248,${alpha.toFixed(2)});">${txt}</td>`;
       }
       html += '</tr>';
@@ -712,35 +1012,224 @@ async function loadJepa() {
     html += '</tbody></table>';
     wrap.innerHTML = html;
   } else {
-    wrap.innerHTML = '<div class="muted">No 4&times;4 transition_matrix field found in /analysis or /playbook response yet.</div>';
+    wrap.innerHTML = '<div class="muted">No playbook regimes available yet. Run a backtest to populate /playbook.</div>';
+  }
+
+  // Analysis summary box
+  const anBox = document.getElementById('jepa-analysis-summary');
+  if (analysis) {
+    const imp = analysis.learned_improvement;
+    anBox.innerHTML = `
+      <div style="margin-bottom:10px;color:var(--text);">${escapeHtml(analysis.summary || 'No summary')}</div>
+      <div class="kv-grid" style="margin-bottom:0;">
+        ${kvCard('Run ID', analysis.run_id || '--')}
+        ${kvCard('Winner', analysis.winning_candidate_id || '--')}
+        ${kvCard('Candles', analysis.candle_count ?? '--')}
+        ${kvCard('Learned Fix', imp ? imp.target_regime : 'None', imp ? 'purple' : 'ok')}
+      </div>
+      ${imp ? `<div class="muted" style="margin-top:8px;">Reason: ${escapeHtml(imp.reason)} (SL: ${fmtNum(imp.suggested_stop_loss_pct, 2)}%, ATRx: ${fmtNum(imp.suggested_atr_multiplier, 2)}, Trail: ${fmtNum(imp.suggested_trailing_stop_pct, 2)}%)</div>` : ''}
+    `;
+  } else {
+    anBox.innerHTML = '<span class="muted">No JEPA analysis available yet.</span>';
+  }
+
+  // Per-Regime Specialist Table
+  const specWrap = document.getElementById('jepa-specialists-wrap');
+  if (regimes.length > 0) {
+    let html = `<table class="data-table"><thead><tr>
+      <th>Regime</th><th>Action</th><th class="num">Bar Share</th><th class="num">Avg Dur</th>
+      <th class="num">Stay Prob</th><th>Next Likely</th><th>Specialist</th>
+      <th class="num">Trades</th><th class="num">Win Rate</th><th class="num">Net PnL</th><th class="num">PF</th>
+    </tr></thead><tbody>`;
+    for (const r of regimes) {
+      const dyn = r.dynamics || {};
+      const sp = r.specialist;
+      const isSd = String(r.recommended_action || '').trim().toUpperCase() === 'STAND_DOWN';
+      const pnlCls = sp ? (sp.net_pnl >= 0 ? 'pos' : 'neg') : '';
+      html += `<tr>
+        <td><strong>${escapeHtml(r.regime)}</strong></td>
+        <td><span class="badge ${isSd ? 'err' : 'ok'}">${escapeHtml(r.recommended_action || 'ACTIVE')}</span></td>
+        <td class="num">${fmtNum(dyn.bar_share_pct, 1)}%</td>
+        <td class="num">${fmtNum(dyn.avg_duration_bars, 1)}</td>
+        <td class="num">${isFinite(dyn.stay_probability) ? (dyn.stay_probability * 100).toFixed(1) + '%' : '--'}</td>
+        <td>${escapeHtml(dyn.most_likely_next_regime || '--')}</td>
+        <td>${sp ? escapeHtml(sp.candidate_id) : '<span class="muted">None</span>'}</td>
+        <td class="num">${sp ? sp.trade_count : '--'}</td>
+        <td class="num">${sp ? fmtNum(sp.win_rate, 1) + '%' : '--'}</td>
+        <td class="num ${pnlCls}">${sp ? fmtUsd(sp.net_pnl) : '--'}</td>
+        <td class="num">${sp ? fmtNum(sp.profit_factor, 2) : '--'}</td>
+      </tr>`;
+    }
+    html += '</tbody></table>';
+    specWrap.innerHTML = html;
+  } else {
+    specWrap.innerHTML = '<div class="muted">No specialist entries available yet.</div>';
   }
 }
 
+/* ==================== PAPER TRADER ==================== */
 async function loadPaper() {
   const res = await fetchJson('/api/paper/api/status');
   document.getElementById('paper-json').textContent = fmtJson(res.data);
   const d = res.data || {};
+  const posList = d.positions && typeof d.positions === 'object' ? Object.values(d.positions) : [];
+  const trades = Array.isArray(d.trade_history) ? d.trade_history : [];
+  const mark = typeof d.mark_price === 'number' ? d.mark_price : null;
+
+  const realizedPnl = trades.reduce((acc, t) => acc + (Number(t.net_pnl) || 0), 0);
+  let unrealizedPnl = 0;
+  for (const p of posList) {
+    if (mark !== null && isFinite(p.qty) && isFinite(p.entry_price)) {
+      const dir = p.strategy_snapshot?.params?.direction === 'Short' ? -1 : 1;
+      unrealizedPnl += (mark - p.entry_price) * p.qty * dir;
+    }
+  }
+
   document.getElementById('paper-summary').innerHTML = [
     kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
-    kvCard('Equity', d.equity ?? d.balance ?? '--'),
-    kvCard('PnL', d.pnl ?? d.realized_pnl ?? d.unrealized_pnl ?? '--'),
-    kvCard('Interval', d.interval ?? d.active_interval ?? '--'),
-    kvCard('Mode', d.mode ?? 'LONG + SHORT', 'info'),
-    kvCard('Positions', Array.isArray(d.positions) ? d.positions.length : (d.position ? 1 : 0)),
+    kvCard('Paper Balance', fmtUsd(d.paper_balance)),
+    kvCard('Realized PnL', fmtUsd(realizedPnl), realizedPnl >= 0 ? 'ok' : 'err'),
+    kvCard('Unrealized PnL', mark !== null ? fmtUsd(unrealizedPnl) : '--', unrealizedPnl >= 0 ? 'ok' : 'err'),
+    kvCard('Interval', d.active_interval ? d.active_interval + 'm' : '--'),
+    kvCard('Open Positions', posList.length),
+    kvCard('Total Trades', trades.length),
+    kvCard('Tick Count', d.tick_count ?? '--'),
   ].join('');
+
+  // Active Strategy Params
+  const alt = d.active_paper_alternative_params;
+  document.getElementById('paper-strategy-info').innerHTML = `
+    <div style="color:var(--text);font-family:var(--mono);font-size:12px;margin-bottom:6px;">
+      ${escapeHtml(d.active_strategy || 'No active strategy loaded')}
+    </div>
+    <div class="muted">
+      Config Type: <strong>${escapeHtml(d.active_paper_config_type || '--')}</strong> |
+      Candidate: <strong>${escapeHtml(d.active_candidate_id || '--')}</strong> |
+      Status: ${escapeHtml(d.status_message || '--')}
+      ${alt ? ` | SL: ${fmtNum(alt.stop_loss_pct, 2)}% | Trail: ${fmtNum(alt.trailing_stop_pct, 2)}%` : ''}
+    </div>
+  `;
+
+  // Open Positions Table
+  const posWrap = document.getElementById('paper-positions-wrap');
+  if (posList.length > 0) {
+    let html = `<table class="data-table"><thead><tr>
+      <th>Symbol</th><th>Dir</th><th class="num">Qty</th><th class="num">Entry</th>
+      <th class="num">Peak</th><th>Trailing</th><th>Entry Time</th>
+    </tr></thead><tbody>`;
+    for (const p of posList) {
+      const dir = p.strategy_snapshot?.params?.direction || 'Long';
+      html += `<tr>
+        <td>${escapeHtml(p.symbol || d.active_symbol || 'BTCUSDT')}</td>
+        <td><span class="badge ${dir === 'Short' ? 'warn' : 'ok'}">${escapeHtml(dir.toUpperCase())}</span></td>
+        <td class="num">${fmtNum(p.qty, 4)}</td>
+        <td class="num">${fmtUsd(p.entry_price)}</td>
+        <td class="num">${fmtUsd(p.peak_price)}</td>
+        <td>${p.trailing_armed ? '<span class="badge ok">ARMED</span>' : '<span class="muted">off</span>'}</td>
+        <td>${escapeHtml(p.entry_time || '--')}</td>
+      </tr>`;
+    }
+    html += '</tbody></table>';
+    posWrap.innerHTML = html;
+  } else {
+    posWrap.innerHTML = '<div class="muted">No open paper positions.</div>';
+  }
+
+  // Recent Trades Table
+  const trWrap = document.getElementById('paper-trades-wrap');
+  if (trades.length > 0) {
+    const recent = trades.slice(-20).reverse();
+    let html = `<table class="data-table"><thead><tr>
+      <th>Exit Time</th><th class="num">Entry &rarr; Exit</th><th class="num">Qty</th>
+      <th class="num">Net PnL</th><th class="num">Ret %</th><th>Reason</th>
+    </tr></thead><tbody>`;
+    for (const t of recent) {
+      const cls = (t.net_pnl ?? 0) >= 0 ? 'pos' : 'neg';
+      html += `<tr>
+        <td>${escapeHtml(t.exit_time || '--')}</td>
+        <td class="num">${fmtNum(t.entry_price, 1)} &rarr; ${fmtNum(t.exit_price, 1)}</td>
+        <td class="num">${fmtNum(t.qty, 4)}</td>
+        <td class="num ${cls}">${fmtUsd(t.net_pnl)}</td>
+        <td class="num ${cls}">${fmtPct(t.return_pct)}</td>
+        <td>${escapeHtml(t.reason || '--')}</td>
+      </tr>`;
+    }
+    html += '</tbody></table>';
+    trWrap.innerHTML = html;
+  } else {
+    trWrap.innerHTML = '<div class="muted">No completed paper trades yet.</div>';
+  }
 }
 
+/* ==================== LIVE TRADER ==================== */
 async function loadLive() {
   const res = await fetchJson('/api/live/api/status');
   document.getElementById('live-json').textContent = fmtJson(res.data);
   const d = res.data || {};
+  const la = d.live_account || {};
+
+  const errBanner = document.getElementById('live-error-banner');
+  if (la.last_error) {
+    errBanner.innerHTML = `<div class="banner-err">Live Sync Error: ${escapeHtml(la.last_error)}</div>`;
+  } else if (la.circuit_breaker_tripped) {
+    errBanner.innerHTML = `<div class="banner-err">CIRCUIT BREAKER TRIPPED: Daily realized loss limit exceeded. New live orders halted.</div>`;
+  } else {
+    errBanner.innerHTML = '';
+  }
+
+  const maxLossLabel = la.max_daily_loss_usd > 0
+    ? fmtUsd(la.max_daily_loss_usd)
+    : (typeof la.wallet_balance === 'number' ? fmtUsd(la.wallet_balance * 0.2) + ' (20%)' : '20% wallet');
+
   document.getElementById('live-summary').innerHTML = [
     kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
-    kvCard('Armed', d.armed ? 'ARMED' : 'DISARMED', d.armed ? 'warn' : 'ok'),
-    kvCard('Equity', d.equity ?? d.balance ?? '--'),
-    kvCard('PnL', d.pnl ?? d.unrealized_pnl ?? '--'),
-    kvCard('Positions', Array.isArray(d.positions) ? d.positions.length : (d.position ? 1 : 0)),
+    kvCard('Armed', la.armed ? 'ARMED (LIVE)' : 'DISARMED (DRY-RUN)', la.armed ? 'warn' : 'ok'),
+    kvCard('Circuit Breaker', la.circuit_breaker_tripped ? 'TRIPPED' : 'OK', la.circuit_breaker_tripped ? 'err' : 'ok'),
+    kvCard('Wallet Balance', typeof la.wallet_balance === 'number' ? fmtUsd(la.wallet_balance) : '--'),
+    kvCard('Leverage', typeof la.leverage === 'number' ? la.leverage + 'x' : '--'),
+    kvCard('Daily PnL / Limit', `${fmtUsd(la.daily_realized_pnl ?? 0)} / ${maxLossLabel}`, (la.daily_realized_pnl ?? 0) >= 0 ? 'ok' : 'err'),
   ].join('');
+
+  // Live Exchange Position
+  const lpWrap = document.getElementById('live-position-wrap');
+  if (la.position) {
+    const p = la.position;
+    lpWrap.innerHTML = `<table class="data-table"><thead><tr>
+      <th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Entry Price</th>
+    </tr></thead><tbody><tr>
+      <td>${escapeHtml(d.active_symbol || 'BTCUSDT')}</td>
+      <td><span class="badge ${p.is_long ? 'ok' : 'warn'}">${escapeHtml(p.side || (p.is_long ? 'LONG' : 'SHORT'))}</span></td>
+      <td class="num">${fmtNum(p.qty, 4)}</td>
+      <td class="num">${fmtUsd(p.entry_price)}</td>
+    </tr></tbody></table>`;
+  } else {
+    lpWrap.innerHTML = '<div class="muted">No open live Bybit position.</div>';
+  }
+
+  // Recent Live Orders
+  const loWrap = document.getElementById('live-orders-wrap');
+  const orders = Array.isArray(la.orders) ? la.orders : [];
+  if (orders.length > 0) {
+    const recent = orders.slice(-20).reverse();
+    let html = `<table class="data-table"><thead><tr>
+      <th>Time</th><th>Side</th><th class="num">Qty</th><th>Mode</th><th>Status</th><th>Detail</th>
+    </tr></thead><tbody>`;
+    for (const o of recent) {
+      const dt = o.ts ? new Date(o.ts * 1000).toISOString().replace('T', ' ').slice(11, 19) + 'Z' : '--';
+      html += `<tr>
+        <td>${dt}</td>
+        <td>${escapeHtml(o.side || '--')}${o.reduce_only ? ' (RO)' : ''}</td>
+        <td class="num">${fmtNum(o.qty, 4)}</td>
+        <td><span class="badge ${o.dry_run ? 'info' : 'warn'}">${o.dry_run ? 'DRY' : 'LIVE'}</span></td>
+        <td>${escapeHtml(o.status || '--')}</td>
+        <td>${escapeHtml(o.detail || '')}</td>
+      </tr>`;
+    }
+    html += '</tbody></table>';
+    loWrap.innerHTML = html;
+  } else {
+    loWrap.innerHTML = '<div class="muted">No live orders recorded yet.</div>';
+  }
 }
 
 async function flattenLive() {
@@ -750,7 +1239,8 @@ async function flattenLive() {
 
 async function postAction(url, label, cb) {
   const res = await fetchJson(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' });
-  showToast(`${label}: HTTP ${res.status}`);
+  const errDetail = !res.ok ? (res.data?.error || res.data?.detail || `HTTP ${res.status}`) : `HTTP ${res.status}`;
+  showToast(`${label}: ${errDetail}`, !res.ok);
   if (cb) cb();
   loadHealth();
 }
