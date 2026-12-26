@@ -243,7 +243,7 @@ fn score_combined_report(
     let cls = report.combined_long_short.as_ref()?;
     let res = &cls.result;
     let trade_count = res.total_trades.max(res.trades.len());
-    if trade_count == 0 {
+    if trade_count < tr_engine::MIN_BACKTEST_TRADES || !tr_engine::is_promotion_eligible(res) {
         return None;
     }
     if !res.win_rate.is_finite() || !res.total_return_pct.is_finite() {
@@ -960,15 +960,17 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
                     long_allocation: comb.long_allocation,
                     short_allocation: comb.short_allocation,
                 };
+                let score_start = tr_engine::staged_research::STAGED_RESEARCH_WARMUP_START
+                    .min(s.candles.len().saturating_sub(1));
                 match tr_engine::alternative_grid::run_combined_long_short_event_stream_range_incremental(
                     "BTCUSDT",
                     interval_minutes,
                     &s.candles,
                     comb_params,
                     100.0,
-                    0.0,
+                    tr_data::BACKTEST_SLIPPAGE_BPS,
                     0.00055,
-                    1,
+                    score_start,
                     s.candles.len(),
                 ) {
                     Ok(r) => {

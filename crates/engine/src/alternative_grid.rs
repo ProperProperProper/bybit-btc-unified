@@ -845,6 +845,7 @@ enum PendingAction {
     },
     Full {
         reason: &'static str,
+        use_stop_trigger: bool,
     },
 }
 
@@ -1543,6 +1544,7 @@ fn run_replay_core(
                 candles[i].open,
                 candles[i].ts,
                 symbol,
+                interval,
                 ctx.params.clone(),
                 ctx.allocation,
                 slip,
@@ -1607,10 +1609,12 @@ fn run_replay_core(
                 execute_pending(
                     PendingAction::Full {
                         reason: "LIQUIDATION",
+                        use_stop_trigger: false,
                     },
                     liq,
                     candles[i].ts,
                     symbol,
+                    interval,
                     params.clone(),
                     allocation,
                     slip,
@@ -1840,6 +1844,7 @@ fn run_replay_core(
                 pending = Some(if open.next_sl >= params.levels {
                     PendingAction::Full {
                         reason: "STOP_LOSS",
+                        use_stop_trigger: true,
                     }
                 } else {
                     PendingAction::Partial {
@@ -1851,34 +1856,42 @@ fn run_replay_core(
             } else if pending.is_none() && trail_hit {
                 pending = Some(PendingAction::Full {
                     reason: "TRAILING_STOP",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none() && ratchet_hit {
                 pending = Some(PendingAction::Full {
                     reason: "RATCHET_STOP",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none() && smart_breakeven_hit {
                 pending = Some(PendingAction::Full {
                     reason: "SMART_BREAKEVEN",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none() && supertrend_trail_hit {
                 pending = Some(PendingAction::Full {
                     reason: "SUPERTREND_TRAIL",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none() && donchian_low_hit {
                 pending = Some(PendingAction::Full {
                     reason: "DONCHIAN_LOW_TRAIL",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none() && rsi_overbought_hit {
                 pending = Some(PendingAction::Full {
                     reason: "RSI_OVERBOUGHT_EXIT",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none() && bollinger_upper_hit {
                 pending = Some(PendingAction::Full {
                     reason: "BOLLINGER_UPPER_EXIT",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none() && stagnation_hit {
                 pending = Some(PendingAction::Full {
                     reason: "STAGNATION_EXIT",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none()
                 && cross_down
@@ -1890,10 +1903,12 @@ fn run_replay_core(
                 if cross_down_profitable {
                     pending = Some(PendingAction::Full {
                         reason: "TAKE_PROFIT",
+                        use_stop_trigger: false,
                     });
                 } else {
                     pending = Some(PendingAction::Full {
                         reason: "STOP_LOSS",
+                        use_stop_trigger: false,
                     });
                 }
             } else if pending.is_none()
@@ -1911,6 +1926,7 @@ fn run_replay_core(
                     CrossDownOverride::FullTakeProfit if profit_pct >= 0.0 => {
                         pending = Some(PendingAction::Full {
                             reason: "TAKE_PROFIT",
+                            use_stop_trigger: false,
                         });
                     }
                     CrossDownOverride::FirstStopTranche if open.next_sl == 0 => {
@@ -1918,6 +1934,7 @@ fn run_replay_core(
                         pending = Some(if open.next_sl >= params.levels {
                             PendingAction::Full {
                                 reason: "STOP_LOSS",
+                                use_stop_trigger: true,
                             }
                         } else {
                             PendingAction::Partial {
@@ -1932,6 +1949,7 @@ fn run_replay_core(
             } else if pending.is_none() && timed_hit && timed_profitable {
                 pending = Some(PendingAction::Full {
                     reason: "TIME_PROFIT",
+                    use_stop_trigger: false,
                 });
             } else if pending.is_none() && tp_hits > 0 {
                 let start = open.next_tp;
@@ -1939,6 +1957,7 @@ fn run_replay_core(
                 pending = Some(if open.next_tp >= params.levels {
                     PendingAction::Full {
                         reason: "TAKE_PROFIT",
+                        use_stop_trigger: false,
                     }
                 } else {
                     PendingAction::Partial {
@@ -2081,6 +2100,7 @@ fn execute_pending(
     open_price: f64,
     ts: i64,
     symbol: &str,
+    interval: usize,
     params: AlternativeGridParams,
     allocation: f64,
     slip: f64,
@@ -2139,7 +2159,7 @@ fn execute_pending(
                 entry_ts: ts,
                 strategy_snapshot: crate::model::TradeStrategySnapshot {
                     symbol: symbol.to_string(),
-                    interval: 30,
+                    interval,
                     params: crate::model::StrategyParams {
                         direction: params.direction,
                         entry_ema_fast: params.safety_ema_fast,
@@ -2184,24 +2204,19 @@ fn execute_pending(
                     qty = open.qty;
                 }
                 if qty > 0.0 {
-                    let trigger_price = if stop {
-                        open.sl_levels[start + count - 1]
-                    } else {
-                        open.tp_levels[start + count - 1]
-                    };
                     let exit_price = match (open.direction, stop) {
                         (TradeDirection::Short, true) => {
+                            let trigger_price = open.sl_levels[start + count - 1];
                             short_stop_fill_price(trigger_price, open_price, slip * 10_000.0)
                         }
                         (TradeDirection::Short, false) => {
-                            short_trigger_fill_price(trigger_price.min(open_price), slip * 10_000.0)
+                            short_trigger_fill_price(open_price, slip * 10_000.0)
                         }
                         (_, true) => {
+                            let trigger_price = open.sl_levels[start + count - 1];
                             long_stop_fill_price(trigger_price, open_price, slip * 10_000.0)
                         }
-                        (_, false) => {
-                            long_trigger_fill_price(trigger_price.max(open_price), slip * 10_000.0)
-                        }
+                        (_, false) => long_trigger_fill_price(open_price, slip * 10_000.0),
                     };
                     engine.fill_grid_partial(qty, exit_price, ts);
                     record_exit(
@@ -2226,11 +2241,14 @@ fn execute_pending(
                 *position = None;
             }
         }
-        PendingAction::Full { reason } => {
+        PendingAction::Full {
+            reason,
+            use_stop_trigger,
+        } => {
             if let Some(mut open) = position.take() {
                 let exit_price = match open.direction {
                     TradeDirection::Short => {
-                        if reason == "STOP_LOSS" {
+                        if use_stop_trigger {
                             let trigger = open.sl_levels[open.next_sl.saturating_sub(1)];
                             short_stop_fill_price(trigger, open_price, slip * 10_000.0)
                         } else {
@@ -2238,7 +2256,7 @@ fn execute_pending(
                         }
                     }
                     _ => {
-                        if reason == "STOP_LOSS" {
+                        if use_stop_trigger {
                             let trigger = open.sl_levels[open.next_sl.saturating_sub(1)];
                             long_stop_fill_price(trigger, open_price, slip * 10_000.0)
                         } else {
@@ -4118,6 +4136,7 @@ mod tests {
             105.0,
             2,
             "BTCUSDT",
+            30,
             params.clone(),
             1.0,
             0.0,
@@ -4140,6 +4159,7 @@ mod tests {
             95.0,
             3,
             "BTCUSDT",
+            30,
             params,
             1.0,
             0.0,
@@ -4741,6 +4761,7 @@ mod tests {
             101.0,
             1_800,
             "BTCUSDT",
+            30,
             params,
             0.5,
             0.0,

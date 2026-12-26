@@ -521,7 +521,7 @@ fn optimize_combined_long_short(
     let (long_cand, short_cand) = (best_long?, best_short?);
     const ALLOC_GRID: [(f64, f64); 1] = [(0.95, 0.95)];
 
-    let mut best: Option<(bool, f64, f64, f64, BacktestResult)> = None;
+    let mut best: Option<(bool, bool, f64, f64, f64, BacktestResult)> = None;
     for (long_alloc, short_alloc) in ALLOC_GRID {
         let combined_params = crate::alternative_grid::CombinedLongShortParams {
             long: long_cand.params.clone(),
@@ -541,19 +541,32 @@ fn optimize_combined_long_short(
             window.len(),
             None,
         ) {
+            let eligible = crate::model::is_promotion_eligible(&result)
+                && result.trades.len() >= crate::model::MIN_BACKTEST_TRADES;
             let has_both_legs = combined_result_has_both_legs(&result);
             let score = risk_adjusted_score(&result);
-            let is_better = best.as_ref().is_none_or(|(best_both, best_score, _, _, _)| {
-                (has_both_legs && !*best_both)
-                    || (has_both_legs == *best_both && score > *best_score)
-            });
+            let is_better = best.as_ref().is_none_or(
+                |(best_eligible, best_both, best_score, _, _, _)| {
+                    (eligible && !*best_eligible)
+                        || (eligible == *best_eligible
+                            && ((has_both_legs && !*best_both)
+                                || (has_both_legs == *best_both && score > *best_score)))
+                },
+            );
             if is_better {
-                best = Some((has_both_legs, score, long_alloc, short_alloc, result));
+                best = Some((
+                    eligible,
+                    has_both_legs,
+                    score,
+                    long_alloc,
+                    short_alloc,
+                    result,
+                ));
             }
         }
     }
 
-    let (_, _, long_allocation, short_allocation, initial_result) = best?;
+    let (_, _, _, long_allocation, short_allocation, initial_result) = best?;
     let (long_params, short_params, result) = fine_tune_combined_winner(
         symbol,
         interval_minutes,
@@ -565,6 +578,11 @@ fn optimize_combined_long_short(
         short_allocation,
         initial_result,
     );
+    if !crate::model::is_promotion_eligible(&result)
+        || result.trades.len() < crate::model::MIN_BACKTEST_TRADES
+    {
+        return None;
+    }
     Some(CombinedLongShortReport {
         best_long_candidate_id: long_cand.candidate_id.clone(),
         best_short_candidate_id: short_cand.candidate_id.clone(),
@@ -592,8 +610,15 @@ fn combined_result_has_both_legs(result: &BacktestResult) -> bool {
 }
 
 fn is_better_combined_result(cand: &BacktestResult, current: &BacktestResult) -> bool {
-    if cand.total_trades < 2 || !cand.total_return_pct.is_finite() {
+    let cand_eligible = crate::model::is_promotion_eligible(cand)
+        && cand.trades.len() >= crate::model::MIN_BACKTEST_TRADES;
+    if !cand_eligible || !cand.total_return_pct.is_finite() {
         return false;
+    }
+    let curr_eligible = crate::model::is_promotion_eligible(current)
+        && current.trades.len() >= crate::model::MIN_BACKTEST_TRADES;
+    if !curr_eligible {
+        return true;
     }
     let cand_both_legs = combined_result_has_both_legs(cand);
     let curr_both_legs = combined_result_has_both_legs(current);
@@ -1518,7 +1543,7 @@ fn seed_entry_mutations(
         }
         AlternativeEntry::CciReclaim { period, threshold } => {
             for delta in [-10.0_f64, 10.0] {
-                let t = (threshold + delta).clamp(-120.0, -80.0);
+                let t = (threshold + delta).clamp(80.0, 120.0);
                 variants.push(vec![AlternativeEntry::CciReclaim {
                     period,
                     threshold: t,
@@ -1995,11 +2020,30 @@ fn parse_trade_timestamp(raw: &str) -> Option<i64> {
 /// Returns `(bar_regimes, observed_regimes_count)` where `Unknown` regimes are
 /// excluded from both the map and the observed-regime count.
 fn compute_window_bar_regimes(
-    _candles: &[Bar],
-    _score_start: usize,
-    _score_end: usize,
+    candles: &[Bar],
+    score_start: usize,
+    score_end: usize,
 ) -> (HashMap<i64, MarketRegime>, usize) {
-    (HashMap::new(), 0)
+    let tags = crate::jepa_analyzer::tag_candles_jepa(candles);
+    let start = score_start.min(tags.len());
+    let end = score_end.min(tags.len());
+    if start >= end {
+        return (HashMap::new(), 0);
+    }
+
+    let mut bar_regimes = HashMap::with_capacity(end - start);
+    let mut observed = HashSet::new();
+    for tag in &tags[start..end] {
+        let regime = match tag.regime {
+            crate::jepa_analyzer::JepaRegime::TrendingUp => MarketRegime::Trend,
+            crate::jepa_analyzer::JepaRegime::TrendingDown => MarketRegime::Volatile,
+            crate::jepa_analyzer::JepaRegime::MeanReverting => MarketRegime::Range,
+            crate::jepa_analyzer::JepaRegime::HighVolChop => MarketRegime::Chop,
+        };
+        bar_regimes.insert(tag.ts, regime);
+        observed.insert(regime);
+    }
+    (bar_regimes, observed.len())
 }
 
 /// Score how broadly a candidate's entry campaigns span the observed JEPA
@@ -2071,7 +2115,7 @@ fn research_score_with_regimes(
         0.0
     };
     let win_rate_frac = if result.win_rate.is_finite() {
-        result.win_rate.clamp(0.0, 1.0)
+        (result.win_rate / 100.0).clamp(0.0, 1.0)
     } else {
         0.0
     };
