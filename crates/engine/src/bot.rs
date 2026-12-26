@@ -525,6 +525,7 @@ pub struct PaperTradingBot {
     pub active_interval: usize,
     pub active_params: StrategyParams,
     pub active_alternative_params: Option<AlternativeGridParams>,
+    pub active_short_alternative_params: Option<AlternativeGridParams>,
     /// Fixed completed-35m origin of the promoted staged campaign.
     pub campaign_replay_origin_ts: Option<i64>,
     pub campaign_replay_activation_ts: Option<i64>,
@@ -603,6 +604,7 @@ pub struct PaperTradingBot {
     pub research_data_status: String,
     pub research_repair_status: String,
     research_snapshot_refresh_ts: Option<i64>,
+    market_feed_started: Arc<std::sync::atomic::AtomicBool>,
     pub backtest_cycle_status: String,
     pub top_six_candidates: Vec<BacktestResult>,
     pub status_message: String,
@@ -779,6 +781,7 @@ impl PaperTradingBot {
             active_interval: tr_data::PRODUCTION_STRATEGY_INTERVAL_MINUTES,
             active_params: StrategyParams::default(),
             active_alternative_params: None,
+            active_short_alternative_params: None,
             campaign_replay_origin_ts: None,
             campaign_replay_activation_ts: None,
             staged_evidence_hash: None,
@@ -836,6 +839,7 @@ impl PaperTradingBot {
             research_data_status: "unknown".to_string(),
             research_repair_status: "idle".to_string(),
             research_snapshot_refresh_ts: None,
+            market_feed_started: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             backtest_cycle_status: "Pending".to_string(),
             top_six_candidates: Vec::new(),
             status_message: "Initialized".to_string(),
@@ -939,6 +943,12 @@ impl PaperTradingBot {
     /// its runtime, so it calls this again from inside that runtime; the
     /// initial call here remains useful for runtime-owned callers and tests.
     pub(crate) fn start_persisted_market_feed(&self) {
+        if self
+            .market_feed_started
+            .swap(true, std::sync::atomic::Ordering::AcqRel)
+        {
+            return;
+        }
         let bybit = self.bybit.clone();
         let cache_path = runtime_dir(&self.config_root).join(PAPER_CACHE_FILENAME);
         // The persisted feed contains a blocking SQLite persistence bridge and
@@ -1502,13 +1512,22 @@ impl PaperTradingBot {
         let _ = self.persist_state();
     }
 
-    fn install_paper_orders(&mut self, symbol: &str, entry_price: f64, qty: f64, atr: f64) {
+    fn install_paper_orders(
+        &mut self,
+        symbol: &str,
+        entry_price: f64,
+        qty: f64,
+        atr: f64,
+        take_profit_pct: Option<f64>,
+    ) {
         let mut engine = PaperOrderEngine::default();
-        engine.place_long(
+        engine.place_signed(
+            TradeDirection::Long,
             symbol,
             entry_price,
             qty,
             atr,
+            take_profit_pct,
             chrono::Utc::now().timestamp_millis(),
         );
         self.paper_orders.retain(|order| order.symbol != symbol);
@@ -1516,13 +1535,22 @@ impl PaperTradingBot {
         self.paper_order_events.extend(engine.events);
     }
 
-    fn install_short_paper_orders(&mut self, symbol: &str, entry_price: f64, qty: f64, atr: f64) {
+    fn install_short_paper_orders(
+        &mut self,
+        symbol: &str,
+        entry_price: f64,
+        qty: f64,
+        atr: f64,
+        take_profit_pct: Option<f64>,
+    ) {
         let mut engine = PaperOrderEngine::default();
-        engine.place_short(
+        engine.place_signed(
+            TradeDirection::Short,
             symbol,
             entry_price,
             qty,
             atr,
+            take_profit_pct,
             chrono::Utc::now().timestamp_millis(),
         );
         self.paper_orders.retain(|order| order.symbol != symbol);
@@ -1579,15 +1607,20 @@ impl PaperTradingBot {
                     .map(|s| s.params.stop_loss_pct)
                     .unwrap_or(0.02)
                 / 1.5;
+            let tp_pct = pos
+                .strategy_snapshot
+                .as_ref()
+                .map(|s| s.params.take_profit_pct)
+                .filter(|&tp| tp > 0.0);
             if pos.strategy_snapshot.as_ref().is_some_and(|snapshot| {
                 matches!(
                     snapshot.params.direction,
                     crate::model::TradeDirection::Short
                 )
             }) {
-                self.install_short_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr);
+                self.install_short_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr, tp_pct);
             } else {
-                self.install_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr);
+                self.install_paper_orders(&pos.symbol, pos.entry_price, pos.qty, atr, tp_pct);
             }
         }
     }
@@ -1763,6 +1796,8 @@ impl PaperTradingBot {
                 self.active_params = fallback.params;
                 self.active_alternative_params =
                     Self::normalize_alt_allocation(fallback.alternative_params);
+                self.active_short_alternative_params =
+                    Self::normalize_alt_allocation(fallback.short_params);
             }
         }
         self.campaign_replay_origin_ts = state.campaign_replay_origin_ts;
@@ -1846,7 +1881,7 @@ impl PaperTradingBot {
         // and points exactly to the immediately following 35-minute bucket.
         // Older builds could persist a false/stale signal here.
         self.pending_entries.retain(|_, pending| {
-            pending.signal.long_signal
+            (pending.signal.long_signal || pending.signal.short_signal)
                 && pending.execution_bucket
                     == pending.signal.bar_time
                         + (normalize_strategy_interval(self.active_interval) as i64 * 60)
@@ -2091,6 +2126,8 @@ impl PaperTradingBot {
             self.active_params = fallback.params.clone();
             self.active_alternative_params =
                 Self::normalize_alt_allocation(fallback.alternative_params.clone());
+            self.active_short_alternative_params =
+                Self::normalize_alt_allocation(fallback.short_params.clone());
             self.campaign_replay_origin_ts = None;
             self.campaign_replay_activation_ts = None;
             self.staged_evidence_hash = None;
@@ -2344,14 +2381,8 @@ impl PaperTradingBot {
             // the generic writer intentionally remains available only for
             // already-validated derived 35m rows.
             let _ = cache.store_bybit_btc_5m(five_minute_slice);
-            for iv in STRATEGY_INTERVALS {
-                let agg = accumulated.to_vec();
-                let slice = match tail_limit {
-                    Some(n) => &agg[agg.len().saturating_sub(n)..],
-                    None => agg.as_slice(),
-                };
-                let _ = cache.store(sym, strategy_timeframe(iv), slice);
-            }
+            let active_tf = strategy_timeframe(self.active_interval);
+            let _ = cache.store(sym, active_tf, five_minute_slice);
             self.last_saved_5m_sig.insert(sym.to_string(), sig);
         }
     }
@@ -2716,6 +2747,15 @@ impl PaperTradingBot {
     /// continuity and Bybit's canonical cache rejects alternate BTC intervals.
     async fn run_bounded_research_snapshot_refresh(&mut self) -> Result<()> {
         let now = chrono::Utc::now().timestamp();
+        if let Some(last_ts) = self.research_snapshot_refresh_ts
+            && now.saturating_sub(last_ts) < 300
+            && self
+                .candle_history
+                .get(tr_data::BYBIT_SYMBOL)
+                .is_some_and(|bars| !bars.is_empty())
+        {
+            return Ok(());
+        }
         // Always fetch the latest closed aligned tail.  The refresh timestamp
         // throttles expensive research reruns, not market-data freshness.
         self.research_repair_status = "refreshing_five_day_snapshot".to_string();
@@ -3050,6 +3090,8 @@ impl PaperTradingBot {
                 self.active_params = winner.params.clone();
                 self.active_alternative_params =
                     Self::normalize_alt_allocation(winner.alternative_params.clone());
+                self.active_short_alternative_params =
+                    Self::normalize_alt_allocation(winner.short_params.clone());
             }
             let persisted_winner = self.authorized_staged_result(&sym);
             let has_valid_combined_alt = self
@@ -3391,12 +3433,31 @@ impl PaperTradingBot {
                                 .unwrap_or(scaled_alt_params.direction);
                             (dir, p.entry_price)
                         });
-                    let (long_signal, short_signal, close_signal) =
+                    let (long_signal, mut short_signal, mut close_signal) =
                         crate::alternative_grid::evaluate_direct_math_signal(
                             decision_bars,
                             &scaled_alt_params,
                             open_pos,
                         );
+                    if let Some(short_params) = self.active_short_alternative_params.as_ref()
+                        && let Ok(short_val) = serde_json::to_value(short_params)
+                        && let Ok(short_alt_params) = serde_json::from_value::<
+                            crate::alternative_grid::AlternativeGridParams,
+                        >(short_val)
+                    {
+                        let scaled_short_params =
+                            crate::alternative_paper::scale_alternative_grid_tp(&short_alt_params);
+                        let (_, s_short, s_close) =
+                            crate::alternative_grid::evaluate_direct_math_signal(
+                                decision_bars,
+                                &scaled_short_params,
+                                open_pos,
+                            );
+                        short_signal = s_short;
+                        if open_pos.is_some_and(|(dir, _)| matches!(dir, TradeDirection::Short)) {
+                            close_signal = s_close;
+                        }
+                    }
                     if !long_signal && !short_signal && !close_signal {
                         return None;
                     }
@@ -3882,8 +3943,16 @@ impl PaperTradingBot {
                             // impact for an intrabar trigger. Previously paper used
                             // the raw trigger, overstating take-profit fills.
                             if position_is_short {
-                                let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
-                                trigger * (1.0 + slip)
+                                if risk_reason == Some("STOP_LOSS") {
+                                    crate::exits::short_stop_fill_price(
+                                        trigger,
+                                        current_price,
+                                        tr_data::PAPER_SLIPPAGE_BPS,
+                                    )
+                                } else {
+                                    let slip = tr_data::PAPER_SLIPPAGE_BPS / 10_000.0;
+                                    trigger * (1.0 + slip)
+                                }
                             } else if risk_reason == Some("STOP_LOSS") {
                                 long_stop_fill_price(
                                     trigger,
@@ -4603,12 +4672,15 @@ impl PaperTradingBot {
                                 funding_pnl: 0.0,
                             };
                             self.positions.insert(sym.clone(), new_pos);
+                            let tp_pct = (entry_params.take_profit_pct > 0.0)
+                                .then_some(entry_params.take_profit_pct);
                             if is_short_mode {
                                 self.install_short_paper_orders(
                                     &sym,
                                     entry_price,
                                     qty,
                                     stop_pct * entry_price / 1.5,
+                                    tp_pct,
                                 );
                             } else {
                                 self.install_paper_orders(
@@ -4616,6 +4688,7 @@ impl PaperTradingBot {
                                     entry_price,
                                     qty,
                                     stop_pct * entry_price / 1.5,
+                                    tp_pct,
                                 );
                             }
                             self.pending_entries.remove(&sym);
@@ -4710,6 +4783,8 @@ impl PaperTradingBot {
                         self.active_params = candidate.params.clone();
                         self.active_alternative_params =
                             Self::normalize_alt_allocation(candidate.alternative_params.clone());
+                        self.active_short_alternative_params =
+                            Self::normalize_alt_allocation(candidate.short_params.clone());
                         let persisted = SymbolPaperConfig {
                             symbol: self.active_symbol.clone(),
                             interval: self.active_interval,
@@ -4837,6 +4912,7 @@ struct BacktesterWinner {
     interval: usize,
     params: StrategyParams,
     alternative_params: Option<AlternativeGridParams>,
+    short_params: Option<AlternativeGridParams>,
 }
 
 async fn fetch_backtester_signal() -> Option<StrategySignal> {
@@ -4954,6 +5030,7 @@ fn parse_combined_backtester_payload(
         interval,
         params,
         alternative_params: Some(long_alt),
+        short_params: Some(short_alt),
     })
 }
 

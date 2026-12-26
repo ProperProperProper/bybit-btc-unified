@@ -402,7 +402,7 @@ pub fn adaptive_exit_decision(input: AdaptiveExitInput<'_>) -> AdaptiveExitActio
     }
     let risk_profit = matches!(input.risk_reason, Some("TAKE_PROFIT"));
     let new_bar = input.last_exit_bar_time != Some(input.bar_time);
-    if !new_bar {
+    if !risk_profit && !new_bar {
         return AdaptiveExitAction::Hold;
     }
     // Signal-driven exits are intentionally disabled. The canonical long bot

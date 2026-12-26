@@ -339,20 +339,42 @@ async fn spawn_intracandle_stop_monitor(runner: PaperTradingRunner) {
                 if !breached {
                     for pos in snap.positions.values().filter(|p| p.qty > 0.0 && p.entry_price > 0.0)
                     {
-                        let adverse_pct = match pos
+                        let (adverse_pct, favorable_pct) = match pos
                             .strategy_snapshot
                             .as_ref()
                             .map(|s| s.params.direction)
                         {
                             Some(tr_engine::model::TradeDirection::Short) => {
-                                ((live_price - pos.entry_price) / pos.entry_price) * 100.0
+                                let adverse =
+                                    ((live_price - pos.entry_price) / pos.entry_price) * 100.0;
+                                (adverse, -adverse)
                             }
                             Some(tr_engine::model::TradeDirection::Long) => {
-                                ((pos.entry_price - live_price) / pos.entry_price) * 100.0
+                                let adverse =
+                                    ((pos.entry_price - live_price) / pos.entry_price) * 100.0;
+                                (adverse, -adverse)
                             }
-                            _ => ((live_price - pos.entry_price).abs() / pos.entry_price) * 100.0,
+                            _ => {
+                                let move_pct =
+                                    ((live_price - pos.entry_price).abs() / pos.entry_price)
+                                        * 100.0;
+                                (move_pct, move_pct)
+                            }
                         };
-                        if adverse_pct >= 2.5 {
+                        let stop_loss_threshold = pos
+                            .strategy_snapshot
+                            .as_ref()
+                            .map(|s| s.params.stop_loss_pct * 100.0)
+                            .filter(|v| v.is_finite() && *v > 0.0)
+                            .unwrap_or(2.5);
+                        let take_profit_threshold = pos
+                            .strategy_snapshot
+                            .as_ref()
+                            .map(|s| s.params.take_profit_pct * 100.0)
+                            .filter(|v| v.is_finite() && *v > 0.0);
+                        if adverse_pct >= stop_loss_threshold
+                            || take_profit_threshold.is_some_and(|tp| favorable_pct >= tp)
+                        {
                             breached = true;
                             break;
                         }
@@ -462,7 +484,12 @@ async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u
                         ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
                     }
                 } else if req.starts_with("GET /api/library") {
-                    let db_path = tr_data::runtime_dir().join("bars.sqlite3");
+                    let candidate = config_root.join("bars.sqlite3");
+                    let db_path = if candidate.exists() {
+                        candidate
+                    } else {
+                        tr_data::runtime_dir().join("bars.sqlite3")
+                    };
                     let (status, body) =
                         match tr_engine::strategy_library::list_strategies(&db_path, None, 100) {
                             Ok(entries) => (

@@ -195,8 +195,53 @@ pub fn load_latest_unified_promoted_with_created_at(
 ) -> Option<(usize, StrategyParams, StrategyParams, BacktestResult, i64)> {
     let conn = open_param_db(root).ok()?;
     let cutoff = chrono::Utc::now().timestamp() - 24 * 60 * 60;
-    // A Combined row closes a batch. Match its preceding Long row within
-    // that batch even when consecutive writes have the same timestamp.
+
+    // Prefer directly persisted Combined rows so standalone combined winners
+    // load even when no separate Long/Short companion row was written.
+    if let Ok(mut direct_stmt) = conn.prepare(
+        "SELECT created_at, interval, params_json, result_json
+         FROM winning_strategies
+         WHERE symbol = ?1
+           AND source IN ('unified_long_short_winner', 'staged_full_window')
+           AND created_at >= ?2
+           AND direction = 'Combined'
+         ORDER BY created_at DESC, id DESC",
+    ) && let Ok(mut direct_rows) = direct_stmt.query(params![symbol, cutoff])
+    {
+        while let Ok(Some(row)) = direct_rows.next() {
+            let Ok(interval_i64) = row.get::<_, i64>(1) else {
+                continue;
+            };
+            let Ok(interval) = usize::try_from(interval_i64) else {
+                continue;
+            };
+            let Some(params_str) = row.get_ref(2).ok().and_then(|v| v.as_str().ok()) else {
+                continue;
+            };
+            let Some(result_str) = row.get_ref(3).ok().and_then(|v| v.as_str().ok()) else {
+                continue;
+            };
+            let (Ok(params), Ok(combined)) = (
+                serde_json::from_str::<StrategyParams>(params_str),
+                serde_json::from_str::<BacktestResult>(result_str),
+            ) else {
+                continue;
+            };
+            if STRATEGY_INTERVALS.contains(&interval)
+                && params.direction == crate::model::TradeDirection::Combined
+                && combined.params == params
+                && combined.symbol == symbol
+                && combined.interval == interval
+                && is_promotion_eligible(&combined)
+                && let Ok(created_at) = row.get::<_, i64>(0)
+            {
+                return Some((interval, params.clone(), params, combined, created_at));
+            }
+        }
+    }
+
+    // Fallback: a Combined row closes a legacy batch paired with its preceding
+    // Long row even when consecutive writes share the same timestamp.
     let mut stmt = conn
         .prepare(
             "SELECT c.created_at,c.interval,l.params_json,l.result_json,c.result_json

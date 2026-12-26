@@ -461,14 +461,10 @@ impl PaperTradingRunner {
                 return Self { cmd_tx, snapshot };
             }
         };
-        // The BTC paper engine is unattended by design. A prior UI pause must
-        // not leave the process silently idle after an application restart.
-        // Paper mode owns its ledger locally and has no exchange position to
-        // reconcile.  A prior transient market-data failure may persist
-        // `running=false`; do not let that stale fail-closed bit strand the
-        // validated paper engine after restart.  Live-enabled deployments
-        // still require the persisted running state and reconciliation path.
-        if startup_may_enable_trading(bot.running) || tr_data::PAPER_ONLY {
+        // Respect fail-closed initialization: if `PaperTradingBot::new` set
+        // `running = false` (e.g. due to corrupt state or failed strategy load),
+        // startup must not override it.
+        if startup_may_enable_trading(bot.running) {
             bot.start();
         } else {
             tracing::error!(
