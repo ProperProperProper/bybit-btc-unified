@@ -470,7 +470,96 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                     std::path::Path::new("config"),
                     interval_minutes,
                 ) {
-                    Ok(report) => interval_results.push((interval_minutes, candles, report)),
+                    Ok(report) => {
+                        if let Some(cls) = report.combined_long_short.as_ref() {
+                            let combined_candidate = tr_engine::StagedCandidateReport {
+                                candidate_id: format!(
+                                    "combined:{}+{}",
+                                    cls.best_long_candidate_id, cls.best_short_candidate_id
+                                ),
+                                generation_seed: 0,
+                                strategy_spec_hash: String::new(),
+                                parent_candidate_ids: vec![
+                                    cls.best_long_candidate_id.clone(),
+                                    cls.best_short_candidate_id.clone(),
+                                ],
+                                params: cls.long_params.clone(),
+                                result: cls.result.clone(),
+                                robustness_result: None,
+                                selected_as_finalist: true,
+                                jepa_risk_score: None,
+                                jepa_risk_directive: None,
+                                family: tr_engine::staged_research::CandidateFamily::Custom,
+                            };
+                            let analysis = tr_engine::analyze_winner_with_jepa(
+                                &report.run_id,
+                                &combined_candidate,
+                                &candles,
+                            );
+                            let dominant_regime = analysis
+                                .regime_counts
+                                .iter()
+                                .max_by_key(|(_, count)| *count)
+                                .map(|(regime, _)| regime.clone())
+                                .unwrap_or_else(|| "All".to_string());
+                            let net_pnl: f64 = cls.result.trades.iter().map(|t| t.net_pnl).sum();
+                            let gross_profit: f64 = cls
+                                .result
+                                .trades
+                                .iter()
+                                .filter(|t| t.net_pnl > 0.0)
+                                .map(|t| t.net_pnl)
+                                .sum();
+                            let gross_loss: f64 = cls
+                                .result
+                                .trades
+                                .iter()
+                                .filter(|t| t.net_pnl < 0.0)
+                                .map(|t| t.net_pnl.abs())
+                                .sum();
+                            let profit_factor = if gross_loss > 0.0 {
+                                gross_profit / gross_loss
+                            } else if gross_profit > 0.0 {
+                                gross_profit
+                            } else {
+                                0.0
+                            };
+                            let score = cls.result.total_return_pct
+                                / (1.0 + cls.result.max_drawdown.abs());
+                            let now_iso = chrono::Utc::now().to_rfc3339();
+                            let lib_entry = tr_engine::StrategyLibraryEntry {
+                                id: combined_candidate.candidate_id.clone(),
+                                symbol: "BTCUSDT".to_string(),
+                                interval_minutes: interval_minutes as u32,
+                                direction: "combined".to_string(),
+                                regime: dominant_regime,
+                                entry_summary: format!("{:?}", combined_candidate.params.entries),
+                                exit_summary: format!("{:?}", combined_candidate.params.exits),
+                                net_pnl,
+                                profit_factor,
+                                win_rate: cls.result.win_rate,
+                                max_drawdown_pct: cls.result.max_drawdown,
+                                trade_count: cls.result.trades.len(),
+                                score,
+                                params_json: serde_json::to_string(&serde_json::json!({
+                                    "long_params": cls.long_params,
+                                    "short_params": cls.short_params,
+                                    "long_allocation": cls.long_allocation,
+                                    "short_allocation": cls.short_allocation,
+                                }))
+                                .unwrap_or_else(|_| "{}".to_string()),
+                                source: format!("standalone_backtester:{interval_minutes}m"),
+                                created_at: now_iso.clone(),
+                                updated_at: now_iso,
+                            };
+                            if let Err(err) = tr_engine::upsert_strategy(&db, &lib_entry) {
+                                eprintln!(
+                                    "warning: failed to upsert {interval_minutes}m strategy_library entry: {err}"
+                                );
+                            }
+                        }
+                        interval_results.push((interval_minutes, candles, report));
+                    }
                     Err(err) => {
                         eprintln!(
                             "warning: staged research failed for {interval_minutes}m: {err}"
