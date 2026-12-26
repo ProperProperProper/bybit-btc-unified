@@ -278,6 +278,9 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
             let body = serde_json::to_vec(&health)?;
             write_response(&mut stream, 200, "OK", "application/json", &body, &cors_origin).await?;
         }
+        ("GET", "/api/stream") => {
+            serve_sse_stream(&mut stream, &state, &cors_origin).await?;
+        }
         ("GET", "/docs/thesis_paper.pdf") => {
             serve_doc_file(
                 &mut stream,
@@ -582,6 +585,60 @@ async fn serve_doc_file(
                 cors_origin,
             )
             .await?;
+        }
+    }
+    Ok(())
+}
+
+async fn serve_sse_stream(
+    stream: &mut TcpStream,
+    state: &Arc<AppState>,
+    cors_origin: &str,
+) -> Result<()> {
+    let header = format!(
+        "HTTP/1.1 200 OK\r\n\
+         Content-Type: text/event-stream\r\n\
+         Cache-Control: no-cache\r\n\
+         Connection: keep-alive\r\n\
+         Access-Control-Allow-Origin: {cors_origin}\r\n\r\n"
+    );
+    stream.write_all(header.as_bytes()).await?;
+    stream.flush().await?;
+
+    let mut interval = tokio::time::interval(Duration::from_secs(2));
+    let mut last_paper_ts: i64 = 0;
+    let mut last_paper_close: f64 = 0.0;
+    loop {
+        interval.tick().await;
+        let url = format!("{}/api/status", state.cfg.paper_url);
+        let payload = match state.client.get(&url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                resp.json::<serde_json::Value>().await.ok().and_then(|v| {
+                    let last = v.get("chart_candles")?.as_array()?.last()?.clone();
+                    let ts = last.get("ts").and_then(|x| x.as_i64()).unwrap_or(0);
+                    let close = last.get("close").and_then(|x| x.as_f64()).unwrap_or(0.0);
+                    let mark = v.get("mark_price").and_then(|x| x.as_f64());
+                    if ts != last_paper_ts || (close - last_paper_close).abs() > 1e-6 {
+                        last_paper_ts = ts;
+                        last_paper_close = close;
+                        Some(serde_json::json!({
+                            "candle": last,
+                            "mark_price": mark,
+                        }))
+                    } else {
+                        None
+                    }
+                })
+            }
+            _ => None,
+        };
+        let chunk = if let Some(data) = payload {
+            format!("event: candle\ndata: {data}\n\n")
+        } else {
+            ": keepalive\n\n".to_string()
+        };
+        if stream.write_all(chunk.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+            break;
         }
     }
     Ok(())

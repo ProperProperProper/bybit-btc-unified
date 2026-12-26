@@ -1800,6 +1800,33 @@ function refreshAll() {
 
 loadHealth();
 setInterval(loadHealth, 10000);
+
+// Real-time SSE candle stream (reads local paper_bot WebSocket-fed memory; zero external API calls)
+(function connectCandleStream() {
+  const es = new EventSource('/api/stream');
+  es.addEventListener('candle', (ev) => {
+    try {
+      const msg = JSON.parse(ev.data);
+      const c = msg.candle;
+      if (!c || !c.ts) return;
+      for (const prefix of ['paper', 'live']) {
+        const p = _chartPayloads[prefix];
+        if (!p || !Array.isArray(p.candles) || p.candles.length === 0) continue;
+        const last = p.candles[p.candles.length - 1];
+        if (last.ts === c.ts) {
+          p.candles[p.candles.length - 1] = c;
+        } else if (c.ts > last.ts) {
+          p.candles.push(c);
+          p.total_candles = p.candles.length;
+        }
+        const tabId = prefix === 'paper' ? 'tab-paper' : 'tab-live';
+        if (document.getElementById(tabId)?.classList.contains('active')) {
+          renderCandleChart(prefix, p);
+        }
+      }
+    } catch (_) {}
+  });
+})();
 </script>
 </body>
 </html>
