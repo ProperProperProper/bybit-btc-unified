@@ -721,11 +721,15 @@ pub fn normalize_strategy_interval(interval: usize) -> usize {
     }
 }
 
-pub fn is_promotion_eligible(result: &BacktestResult) -> bool {
-    result.params.direction == TradeDirection::Combined
-        && result.total_trades >= MIN_BACKTEST_TRADES
-        && result.total_return_pct > 0.0
-        && result.profit_factor > 1.0
+/// Shared winner gate used by research, promotion, and ranking.
+pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
+    let (_, _, campaign_profit_factor) = res.campaign_metrics();
+    !res.contains_liquidation()
+        && res.total_return_pct > 0.0
+        && !res.trades.is_empty()
+        && campaign_profit_factor >= 1.0
+        && res.max_drawdown.is_finite()
+        && (0.0..MAX_FULL_WINDOW_DRAWDOWN_PCT).contains(&res.max_drawdown)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]

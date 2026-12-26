@@ -1,7 +1,7 @@
 //! The native Bybit BTCUSDT perpetual market-data provider.
 //!
 //! This is the only desktop market source used by the trading application.
-//! REST is limited to recovery/backfill; live klines, BBO, funding, and trade
+//! REST is limited to recovery/backfill; live klines, funding, and trade
 //! events come from the persisted Bybit WebSocket path.
 
 use anyhow::{Result, bail, ensure};
@@ -355,18 +355,8 @@ impl MarketData for Markets {
         bail!("options are not supported for BTCUSDT perpetuals: {symbol}")
     }
 
-    async fn order_book(&self, symbol: &str, depth: usize) -> Result<OrderBook> {
-        if !is_bybit_btc_symbol(symbol) {
-            bail!("only Bybit BTCUSDT perpetual data is enabled")
-        }
-        let (bid, ask) = self.bybit.best_bid_ask().await?;
-        Ok(OrderBook {
-            symbol: BYBIT_SYMBOL.to_string(),
-            bids: vec![(bid, 0.0)].into_iter().take(depth.max(1)).collect(),
-            asks: vec![(ask, 0.0)].into_iter().take(depth.max(1)).collect(),
-            source: "Bybit BTCUSDT BBO".to_string(),
-            simulated: false,
-        })
+    async fn order_book(&self, symbol: &str, _depth: usize) -> Result<OrderBook> {
+        bail!("order book is disabled for BTCUSDT perpetuals: {symbol}")
     }
 
     async fn yield_curves(&self) -> Result<YieldCurves> {

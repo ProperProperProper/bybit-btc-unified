@@ -251,7 +251,7 @@ impl BarCache {
     }
 
     /// Loads persisted Bybit market events in chronological order for causal
-    /// execution replay. BBO and funding events are retained separately from
+    /// execution replay. Funding events are retained separately from
     /// candle data so a backtest can use the same observable data as paper.
     pub fn load_market_events(
         &self,
@@ -259,21 +259,6 @@ impl BarCache {
         start_ts: i64,
         end_ts: i64,
     ) -> Result<Vec<(i64, String)>> {
-        if kind == "bbo" && start_ts < 100_000_000_000 && end_ts < 100_000_000_000 {
-            let start_ms = start_ts.saturating_mul(1_000);
-            let end_ms = end_ts.saturating_mul(1_000).saturating_add(999);
-            let mut stmt = self.conn.prepare(
-                "SELECT ts,payload FROM market_events
-                 WHERE symbol='BTCUSDT' AND kind=?1
-                   AND ((ts>=?2 AND ts<=?3) OR (ts>=?4 AND ts<=?5))
-                 ORDER BY ts ASC",
-            )?;
-            let rows = stmt
-                .query_map(params![kind, start_ts, end_ts, start_ms, end_ms], |row| {
-                    Ok((row.get(0)?, row.get(1)?))
-                })?;
-            return Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?);
-        }
         let mut stmt = self.conn.prepare(
             "SELECT ts,payload FROM market_events
              WHERE symbol='BTCUSDT' AND kind=?1 AND ts>=?2 AND ts<=?3
@@ -568,24 +553,6 @@ mod universe_tests {
                 }
             ]
         );
-    }
-
-    #[test]
-    fn bbo_events_preserve_millisecond_precision_and_query_by_seconds() {
-        let mut cache = BarCache::open_in_memory().unwrap();
-        let base = (chrono::Utc::now().timestamp() - 300) * 1_000;
-        cache
-            .store_market_event("bbo", base + 100, r#"{"bid":100.0,"ask":101.0}"#)
-            .unwrap();
-        cache
-            .store_market_event("bbo", base + 500, r#"{"bid":100.5,"ask":101.5}"#)
-            .unwrap();
-        let events = cache
-            .load_market_events("bbo", base / 1_000, base / 1_000)
-            .unwrap();
-        assert_eq!(events.len(), 2);
-        assert_eq!(events[0].0, base + 100);
-        assert_eq!(events[1].0, base + 500);
     }
 
     #[test]

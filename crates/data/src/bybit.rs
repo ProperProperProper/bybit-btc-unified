@@ -38,8 +38,7 @@ pub const LIVE_MIRROR_ENABLED: bool = false;
 /// Current production mode: bidirectional (Long + Short) trading is enabled.
 pub const LONG_ONLY: bool = false;
 pub const ISOLATED_LEVERAGE: u8 = 11;
-/// Baseline historical execution impact used when no timestamp-matched BBO
-/// snapshot exists in the persistent market-event cache.
+/// Baseline historical execution impact for backtest slippage modeling.
 pub const BACKTEST_SLIPPAGE_BPS: f64 = 2.0;
 /// Paper and backtest use the same next-candle marketable execution model.
 pub const PAPER_SLIPPAGE_BPS: f64 = BACKTEST_SLIPPAGE_BPS;
@@ -492,7 +491,6 @@ pub struct BybitClient {
     http: Client,
     base: String,
     creds: Option<BybitCredentials>,
-    latest_bbo: Arc<RwLock<Option<(i64, f64, f64)>>>,
     latest_rest_quote: Arc<RwLock<Option<(i64, f64)>>>,
     last_rest_quote_attempt: Arc<RwLock<Option<i64>>>,
     rest_gate: Arc<Mutex<tokio::time::Instant>>,
@@ -505,12 +503,6 @@ pub enum BybitWsEvent {
         tf: tr_core::Timeframe,
         bar: Bar,
         confirm: bool,
-    },
-    Bbo {
-        bid: f64,
-        ask: f64,
-        ts: i64,
-        funding: Option<f64>,
     },
 }
 
@@ -557,7 +549,6 @@ impl BybitClient {
                 .expect("Bybit REST client construction must preserve DNS policy"),
             base: base.trim_end_matches('/').into(),
             creds: BybitCredentials::from_keychain_or_env(),
-            latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
             kline_telemetry: Arc::new(RwLock::new(BybitKlineFetchTelemetry::default())),
@@ -586,11 +577,6 @@ impl BybitClient {
 
     pub fn has_read_credentials(&self) -> bool {
         self.creds.is_some()
-    }
-
-    /// BBO is strictly disabled by hard rule for Bybit paper and backtest strategies.
-    pub async fn best_bid_ask(&self) -> Result<(f64, f64)> {
-        bail!("BBO is disabled by hard rule")
     }
 
     /// Authenticated account read. Credentials are also used by the explicit
@@ -1169,7 +1155,7 @@ impl BybitClient {
 
     /// Places the one live order permitted by this project: an exact mirror of
     /// an already-approved paper signal for BTCUSDT. No strategy decision is
-    /// made here. Entries/exits use post-only BBO limits; hard risk exits use
+    /// made here. Entries/exits use post-only limits derived from current price; hard risk exits use
     /// an immediate market reduce-only order.
     pub async fn place_live_mirror_order(
         &self,
@@ -1239,8 +1225,13 @@ impl BybitClient {
             bail!("invalid BTCUSDT mirror price");
         }
         for attempt in 0..4 {
-            let (bid, ask) = self.best_bid_ask().await?;
-            let maker_price = if is_buy { bid } else { ask };
+            // Post-only price derived from the supplied current price (No-BBO hard rule).
+            let offset = 0.1 * f64::from(attempt + 1);
+            let maker_price = if is_buy {
+                price - offset
+            } else {
+                price + offset
+            };
             let body = serde_json::json!({
                 "category": BYBIT_CATEGORY,
                 "symbol": BYBIT_SYMBOL,
@@ -1264,7 +1255,7 @@ impl BybitClient {
                 return Ok(response);
             }
         }
-        bail!("Bybit Post-Only mirror order was not filled after bounded BBO repricing")
+        bail!("Bybit Post-Only mirror order was not filled after bounded repricing")
     }
 
     /// Explicit test-only adapter for the local mock server. It cannot call a
@@ -1824,7 +1815,6 @@ impl BybitClient {
                         heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
                         heartbeat.tick().await;
                         let mut last_rx = tokio::time::Instant::now();
-                        let mut last_bbo: Option<(f64, f64)> = None;
                         loop {
                             let Some(message) = (tokio::select! {
                                 _ = heartbeat.tick() => {
@@ -1870,25 +1860,8 @@ impl BybitClient {
                                         }
                                         continue;
                                     }
-                                    if let Some(event) = parse_public_event_with_bbo(&text, &mut last_bbo) {
-                                        if let BybitWsEvent::Bbo {
-                                            bid,
-                                            ask,
-                                            ts,
-                                            funding,
-                                        } = event
-                                        {
-                                            *self.latest_bbo.write().await = Some((ts, bid, ask));
-                                            let event = BybitWsEvent::Bbo {
-                                                bid,
-                                                ask,
-                                                ts,
-                                                funding,
-                                            };
-                                            if tx.send(event).await.is_err() {
-                                                return Ok(());
-                                            }
-                                        } else if tx.send(event).await.is_err() {
+                                    if let Some(event) = parse_public_event(&text) {
+                                        if tx.send(event).await.is_err() {
                                             return Ok(());
                                         }
                                     }
@@ -2124,50 +2097,10 @@ fn persist_ws_event(cache: &mut BarCache, event: &BybitWsEvent) -> Result<()> {
                 Ok(())
             }
         }
-        BybitWsEvent::Bbo {
-            bid,
-            ask,
-            ts,
-            funding,
-        } => {
-            cache.store_market_event(
-                "bbo",
-                *ts,
-                &serde_json::json!({"bid": bid, "ask": ask, "ts": ts}).to_string(),
-            )?;
-            if let Some(rate) = funding {
-                cache.store_market_event(
-                    "funding",
-                    *ts / 1000,
-                    &serde_json::json!({"rate": rate, "ts": ts}).to_string(),
-                )?;
-            }
-            Ok(())
-        }
     }
 }
 
-fn parse_optional_positive_price(value: &Value) -> Option<Option<f64>> {
-    if value.is_null() {
-        return Some(None);
-    }
-    value
-        .as_str()?
-        .parse::<f64>()
-        .ok()
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .map(Some)
-}
-
-#[cfg(test)]
 fn parse_public_event(text: &str) -> Option<BybitWsEvent> {
-    parse_public_event_with_bbo(text, &mut None)
-}
-
-fn parse_public_event_with_bbo(
-    text: &str,
-    last_bbo: &mut Option<(f64, f64)>,
-) -> Option<BybitWsEvent> {
     let v: Value = serde_json::from_str(text).ok()?;
     let topic = v["topic"].as_str()?;
     let data = &v["data"];
@@ -2219,33 +2152,6 @@ fn parse_public_event_with_bbo(
             confirm,
         });
     }
-    if topic == "tickers.BTCUSDT" {
-        let bid_update = parse_optional_positive_price(&data["bid1Price"])?;
-        let ask_update = parse_optional_positive_price(&data["ask1Price"])?;
-        if bid_update.is_none() && ask_update.is_none() {
-            return None;
-        }
-        let bid = bid_update.or_else(|| last_bbo.map(|(b, _)| b))?;
-        let ask = ask_update.or_else(|| last_bbo.map(|(_, a)| a))?;
-        if ask < bid {
-            return None;
-        }
-        let ts = v["ts"]
-            .as_i64()
-            .or_else(|| v["ts"].as_str().and_then(|s| s.parse().ok()))
-            .filter(|value| *value > 0)?;
-        let funding = data["fundingRate"]
-            .as_str()
-            .and_then(|s| s.parse::<f64>().ok())
-            .filter(|value| value.is_finite() && value.abs() < 0.1);
-        *last_bbo = Some((bid, ask));
-        return Some(BybitWsEvent::Bbo {
-            bid,
-            ask,
-            ts,
-            funding,
-        });
-    }
     None
 }
 
@@ -2272,7 +2178,6 @@ mod tests {
                 api_key: "test-key".into(),
                 api_secret: "test-secret".into(),
             }),
-            latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
             kline_telemetry: Arc::new(RwLock::new(BybitKlineFetchTelemetry::default())),
@@ -2318,77 +2223,12 @@ mod tests {
     fn rejects_non_finite_or_invalid_websocket_market_data() {
         let nan_kline = r#"{"topic":"kline.30.BTCUSDT","data":[{"start":1700001000000,"open":"NaN","high":"2","low":"0.5","close":"1.5","volume":"10"}]}"#;
         assert!(parse_public_event(nan_kline).is_none());
-        let crossed_bbo = r#"{"topic":"tickers.BTCUSDT","ts":1700000000000,"data":{"bid1Price":"101","ask1Price":"100"}}"#;
-        assert!(parse_public_event(crossed_bbo).is_none());
         let malformed_ohlc = r#"{"topic":"kline.30.BTCUSDT","data":[{"start":1700001000000,"open":"2","high":"1","low":"0.5","close":"1.5","volume":"10"}]}"#;
         assert!(parse_public_event(malformed_ohlc).is_none());
         let wrong_topic = r#"{"topic":"kline.1.BTCUSDT","data":[{"start":1700001000000,"open":"1","high":"2","low":"0.5","close":"1.5","volume":"10"}]}"#;
         assert!(parse_public_event(wrong_topic).is_none());
         let unaligned_kline = r#"{"topic":"kline.30.BTCUSDT","data":[{"start":1700001000001,"open":"1","high":"2","low":"0.5","close":"1.5","volume":"10"}]}"#;
         assert!(parse_public_event(unaligned_kline).is_none());
-        let nan_funding = r#"{"topic":"tickers.BTCUSDT","ts":1700000000000,"data":{"bid1Price":"100","ask1Price":"101","fundingRate":"NaN"}}"#;
-        assert!(matches!(
-            parse_public_event(nan_funding),
-            Some(BybitWsEvent::Bbo { funding: None, .. })
-        ));
-        let missing_timestamp =
-            r#"{"topic":"tickers.BTCUSDT","data":{"bid1Price":"100","ask1Price":"101"}}"#;
-        assert!(parse_public_event(missing_timestamp).is_none());
-    }
-
-    #[test]
-    fn merges_partial_ticker_deltas_with_last_known_bbo() {
-        let mut last_bbo = None;
-        let bid_only_before_snapshot =
-            r#"{"topic":"tickers.BTCUSDT","ts":1700000000000,"data":{"bid1Price":"100"}}"#;
-        assert!(parse_public_event_with_bbo(bid_only_before_snapshot, &mut last_bbo).is_none());
-        assert!(last_bbo.is_none());
-
-        let snapshot = r#"{"topic":"tickers.BTCUSDT","ts":1700000001000,"data":{"bid1Price":"100","ask1Price":"101"}}"#;
-        assert!(matches!(
-            parse_public_event_with_bbo(snapshot, &mut last_bbo),
-            Some(BybitWsEvent::Bbo {
-                bid,
-                ask,
-                ts: 1700000001000,
-                funding: None
-            }) if (bid - 100.0).abs() < f64::EPSILON && (ask - 101.0).abs() < f64::EPSILON
-        ));
-
-        let bid_delta =
-            r#"{"topic":"tickers.BTCUSDT","ts":1700000002000,"data":{"bid1Price":"100.5"}}"#;
-        assert!(matches!(
-            parse_public_event_with_bbo(bid_delta, &mut last_bbo),
-            Some(BybitWsEvent::Bbo {
-                bid,
-                ask,
-                ts: 1700000002000,
-                funding: None
-            }) if (bid - 100.5).abs() < f64::EPSILON && (ask - 101.0).abs() < f64::EPSILON
-        ));
-
-        let ask_delta =
-            r#"{"topic":"tickers.BTCUSDT","ts":1700000003000,"data":{"ask1Price":"102.0"}}"#;
-        assert!(matches!(
-            parse_public_event_with_bbo(ask_delta, &mut last_bbo),
-            Some(BybitWsEvent::Bbo {
-                bid,
-                ask,
-                ts: 1700000003000,
-                funding: None
-            }) if (bid - 100.5).abs() < f64::EPSILON && (ask - 102.0).abs() < f64::EPSILON
-        ));
-
-        // Crossed partial delta must be rejected without corrupting last_bbo.
-        let crossed_bid_delta =
-            r#"{"topic":"tickers.BTCUSDT","ts":1700000004000,"data":{"bid1Price":"103.0"}}"#;
-        assert!(parse_public_event_with_bbo(crossed_bid_delta, &mut last_bbo).is_none());
-        assert_eq!(last_bbo, Some((100.5, 102.0)));
-
-        // Non-BBO delta (no bid1Price/ask1Price) is ignored.
-        let last_price_delta =
-            r#"{"topic":"tickers.BTCUSDT","ts":1700000005000,"data":{"lastPrice":"101.2"}}"#;
-        assert!(parse_public_event_with_bbo(last_price_delta, &mut last_bbo).is_none());
     }
 
     #[test]
@@ -2652,7 +2492,6 @@ mod tests {
                 api_key: "test-key".into(),
                 api_secret: "test-secret".into(),
             }),
-            latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
             kline_telemetry: Arc::new(RwLock::new(BybitKlineFetchTelemetry::default())),
@@ -2715,7 +2554,6 @@ mod tests {
                 api_key: "test-key".into(),
                 api_secret: "test-secret".into(),
             }),
-            latest_bbo: Arc::new(RwLock::new(None)),
             latest_rest_quote: Arc::new(RwLock::new(None)),
             last_rest_quote_attempt: Arc::new(RwLock::new(None)),
             rest_gate: Arc::new(Mutex::new(
@@ -2837,16 +2675,6 @@ mod tests {
             "unexpected error: {err:#}"
         );
         server.await.unwrap();
-    }
-
-    #[tokio::test]
-    async fn best_bid_ask_is_disabled_by_hard_rule() {
-        let client = loopback_client("http://127.0.0.1:0");
-        let err = client.best_bid_ask().await.unwrap_err();
-        assert!(
-            err.to_string().contains("BBO is disabled by hard rule"),
-            "unexpected error: {err:#}"
-        );
     }
 
     #[test]
