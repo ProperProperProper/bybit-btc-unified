@@ -271,7 +271,7 @@ impl McpServer {
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            let encoded = regime.replace(' ', "%20");
+            let encoded = percent_encode_query_value(regime);
             params.push(format!("regime={encoded}"));
         }
         if let Some(limit) = args.get("limit").and_then(Value::as_u64) {
@@ -373,6 +373,15 @@ async fn format_http_response(url: &str, resp: reqwest::Response) -> Value {
     } else {
         tool_error(format!("Upstream {url} returned HTTP {status}:\n{formatted}"))
     }
+}
+
+fn percent_encode_query_value(s: &str) -> String {
+    s.replace('%', "%25")
+        .replace(' ', "%20")
+        .replace('&', "%26")
+        .replace('+', "%2B")
+        .replace('#', "%23")
+        .replace('?', "%3F")
 }
 
 fn tool_ok(text: impl Into<String>) -> Value {
@@ -716,5 +725,17 @@ mod tests {
                 "expected no response for notification: {notif}"
             );
         }
+    }
+
+    #[test]
+    fn test_percent_encode_query_value() {
+        assert_eq!(
+            percent_encode_query_value("Trending Up"),
+            "Trending%20Up"
+        );
+        assert_eq!(
+            percent_encode_query_value("a%b c&d+e#f?g"),
+            "a%25b%20c%26d%2Be%23f%3Fg"
+        );
     }
 }

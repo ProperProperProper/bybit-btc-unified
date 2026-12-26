@@ -597,7 +597,7 @@ async fn sync_and_reconcile_once(
             (None, None)
         }
     };
-    let (closed_pnl_opt, daily_pnl_opt) = match client.fetch_closed_pnl(50).await {
+    let (closed_pnl_opt, daily_pnl_opt) = match client.fetch_closed_pnl(200).await {
         Ok(rows) => match compute_daily_realized_pnl(&rows) {
             Ok(dpnl) => (Some(rows), Some(dpnl)),
             Err(e) => {
@@ -868,7 +868,7 @@ async fn sync_and_reconcile_once(
                         _ => {}
                     }
                     // Re-check daily loss circuit breaker after flip close
-                    match client.fetch_closed_pnl(50).await.and_then(|rows| {
+                    match client.fetch_closed_pnl(200).await.and_then(|rows| {
                         compute_daily_realized_pnl(&rows).map_err(|e| anyhow::anyhow!(e))
                     }) {
                         Ok(dpnl)
@@ -1470,6 +1470,8 @@ fn main() {
     );
 
     rt.block_on(async {
+        let mut interrupt =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
         loop {
@@ -1488,7 +1490,13 @@ fn main() {
             .await;
 
             tokio::select! {
-                _ = tokio::signal::ctrl_c() => {
+                _ = async {
+                    if let Some(sig) = interrupt.as_mut() {
+                        sig.recv().await;
+                    } else {
+                        let _ = tokio::signal::ctrl_c().await;
+                    }
+                } => {
                     println!("shutdown requested (SIGINT); stopping live bot");
                     if !runner.shutdown() {
                         eprintln!("warning: paper runner shutdown was not acknowledged");

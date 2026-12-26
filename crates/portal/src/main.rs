@@ -11,6 +11,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 const PORTAL_HTML: &str = include_str!("portal.html");
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
+const MAX_CONCURRENT_CONNECTIONS: usize = 32;
 
 #[derive(Clone)]
 struct Config {
@@ -144,6 +145,8 @@ async fn main() -> Result<()> {
         cfg.docs_dir.display()
     );
 
+    let conn_semaphore = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_CONNECTIONS));
+
     loop {
         let (stream, _) = match listener.accept().await {
             Ok(conn) => conn,
@@ -153,8 +156,29 @@ async fn main() -> Result<()> {
                 continue;
             }
         };
+        let Ok(permit) = Arc::clone(&conn_semaphore).try_acquire_owned() else {
+            let default_cors = allowed_cors_origin(state.cfg.port, None);
+            tokio::spawn(async move {
+                let mut stream = stream;
+                let body = serde_json::json!({
+                    "error": "service_unavailable",
+                    "detail": "max concurrent connections reached"
+                });
+                let _ = write_response(
+                    &mut stream,
+                    503,
+                    "Service Unavailable",
+                    "application/json",
+                    body.to_string().as_bytes(),
+                    &default_cors,
+                )
+                .await;
+            });
+            continue;
+        };
         let state = Arc::clone(&state);
         tokio::spawn(async move {
+            let _permit = permit;
             if let Err(err) = handle_connection(stream, state).await {
                 eprintln!("[tr-portal] connection error: {err}");
             }
@@ -583,10 +607,16 @@ async fn write_response(
          Connection: close\r\n\r\n",
         body.len()
     );
-    stream.write_all(header.as_bytes()).await?;
-    if !body.is_empty() {
-        stream.write_all(body).await?;
-    }
-    stream.flush().await?;
+    let write_timeout = Duration::from_secs(10);
+    tokio::time::timeout(write_timeout, async {
+        stream.write_all(header.as_bytes()).await?;
+        if !body.is_empty() {
+            stream.write_all(body).await?;
+        }
+        stream.flush().await?;
+        Ok::<(), std::io::Error>(())
+    })
+    .await
+    .map_err(|_| anyhow::anyhow!("write_response timed out"))??;
     Ok(())
 }

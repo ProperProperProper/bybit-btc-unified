@@ -47,6 +47,8 @@ pub struct RegimeStrategySpecialist {
     pub win_rate: f64,
     pub net_pnl: f64,
     pub profit_factor: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_params: Option<AlternativeGridParams>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -116,20 +118,24 @@ pub fn load_jepa_regime_playbook(path: &Path) -> Option<JepaRegimePlaybook> {
 }
 
 fn normalize_regime_label(label: &str) -> String {
-    label
-        .trim()
-        .chars()
-        .map(|c| {
-            if c == '_' || c == '-' {
-                ' '
-            } else {
-                c.to_ascii_lowercase()
+    let mut out = String::with_capacity(label.len() + 4);
+    let mut prev_is_lower_or_digit = false;
+    for c in label.trim().chars() {
+        if c == '_' || c == '-' || c.is_whitespace() {
+            out.push(' ');
+            prev_is_lower_or_digit = false;
+        } else if c.is_ascii_uppercase() {
+            if prev_is_lower_or_digit {
+                out.push(' ');
             }
-        })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
+            out.push(c.to_ascii_lowercase());
+            prev_is_lower_or_digit = false;
+        } else {
+            out.push(c.to_ascii_lowercase());
+            prev_is_lower_or_digit = c.is_ascii_lowercase() || c.is_ascii_digit();
+        }
+    }
+    out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 fn parse_trade_ts(raw: &str) -> i64 {
@@ -328,7 +334,12 @@ fn build_playbook_from_tags(
     }
 
     // Collect all candidate pools: combined_long_short + parameter_refinements + stages.
-    let mut candidates: Vec<(String, AlternativeGridParams, &[Trade])> = Vec::new();
+    let mut candidates: Vec<(
+        String,
+        AlternativeGridParams,
+        Option<AlternativeGridParams>,
+        &[Trade],
+    )> = Vec::new();
     if let Some(cls) = report.combined_long_short.as_ref() {
         candidates.push((
             format!(
@@ -336,6 +347,7 @@ fn build_playbook_from_tags(
                 cls.best_long_candidate_id, cls.best_short_candidate_id
             ),
             cls.long_params.clone(),
+            Some(cls.short_params.clone()),
             &cls.result.trades,
         ));
     }
@@ -343,6 +355,7 @@ fn build_playbook_from_tags(
         candidates.push((
             cand.candidate_id.clone(),
             cand.params.clone(),
+            None,
             &cand.result.trades,
         ));
     }
@@ -351,6 +364,7 @@ fn build_playbook_from_tags(
             candidates.push((
                 cand.candidate_id.clone(),
                 cand.params.clone(),
+                None,
                 &cand.result.trades,
             ));
         }
@@ -361,7 +375,7 @@ fn build_playbook_from_tags(
         (RegimeStrategySpecialist, AlternativeGridParams),
     > = HashMap::new();
 
-    for (cand_id, params, trades) in candidates {
+    for (cand_id, params, short_params, trades) in candidates {
         let regime_scores = score_trades_by_regime(trades, tags, &ts_to_idx);
         for (regime, (trade_count, win_count, net_pnl, gross_profit, gross_loss)) in regime_scores {
             if trade_count == 0 {
@@ -375,6 +389,7 @@ fn build_playbook_from_tags(
                 win_rate,
                 net_pnl,
                 profit_factor,
+                short_params: short_params.clone(),
             };
 
             let replace = match best_by_regime.get(&regime) {

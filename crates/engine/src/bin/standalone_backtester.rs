@@ -182,7 +182,9 @@ fn append_history_entry(report: &StagedResearchReport) {
             .append(true)
             .open(path)
     {
-        let _ = writeln!(f, "{line}");
+        if let Err(e) = writeln!(f, "{line}") {
+            eprintln!("warning: failed to append history: {e}");
+        }
     }
 }
 
@@ -216,7 +218,9 @@ fn save_persisted_state(
         timeframe_comparison: timeframe_comparison.to_vec(),
     };
     if let Ok(json) = serde_json::to_string(&payload) {
-        let _ = std::fs::write(path, json);
+        if let Err(e) = std::fs::write(&path, json) {
+            eprintln!("warning: failed to persist backtest state: {e}");
+        }
     }
 }
 
@@ -476,12 +480,14 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
             }
             select_best_timeframe_winner(interval_results)
         })();
-        let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
         match result {
             Ok((candles, report, timeframe_comparison)) => {
                 let id = report.run_id.clone();
                 let mut jepa_analysis = None;
-                let mut bag_count = s.strategy_bag_count;
+                let mut bag_count = state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .strategy_bag_count;
                 if let Some(cls) = report.combined_long_short.as_ref() {
                     let combined_candidate = tr_engine::StagedCandidateReport {
                         candidate_id: format!(
@@ -555,8 +561,13 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                         max_drawdown_pct: cls.result.max_drawdown,
                         trade_count: cls.result.trades.len(),
                         score,
-                        params_json: serde_json::to_string(&combined_candidate.params)
-                            .unwrap_or_else(|_| "{}".to_string()),
+                        params_json: serde_json::to_string(&serde_json::json!({
+                            "long_params": cls.long_params,
+                            "short_params": cls.short_params,
+                            "long_allocation": cls.long_allocation,
+                            "short_allocation": cls.short_allocation,
+                        }))
+                        .unwrap_or_else(|_| "{}".to_string()),
                         source: "standalone_backtester".to_string(),
                         created_at: now_iso.clone(),
                         updated_at: now_iso,
@@ -604,12 +615,17 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                 );
                 let runtime_playbook_path =
                     tr_data::runtime_dir().join("jepa_regime_playbook.json");
-                let _ = tr_engine::save_jepa_regime_playbook(&playbook, &runtime_playbook_path);
+                if let Err(e) = tr_engine::save_jepa_regime_playbook(&playbook, &runtime_playbook_path) {
+                    eprintln!("warning: failed to save runtime playbook: {e}");
+                }
                 let config_playbook_path = Path::new("config/jepa_regime_playbook.json");
-                let _ = tr_engine::save_jepa_regime_playbook(&playbook, config_playbook_path);
+                if let Err(e) = tr_engine::save_jepa_regime_playbook(&playbook, config_playbook_path) {
+                    eprintln!("warning: failed to save config playbook: {e}");
+                }
 
                 save_persisted_state(&report, &jepa_analysis, &timeframe_comparison);
                 append_history_entry(&report);
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                 s.candles = candles;
                 s.timeframe_comparison = timeframe_comparison;
                 s.report = Some(report);
@@ -620,6 +636,7 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                 s.next_run_at = Some(Instant::now() + Duration::from_secs(15 * 60));
             }
             Err(e) => {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                 s.state = RunState::Failed {
                     error: e.to_string(),
                 }
@@ -663,14 +680,28 @@ fn hourly_scheduler(state: Arc<Mutex<AppState>>, db: PathBuf) {
         }
     });
 }
+fn origin_allowed(req: &str) -> bool {
+    for line in req.lines().skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("origin") {
+                let origin = val.trim();
+                return origin.starts_with("http://127.0.0.1:")
+                    || origin == "http://127.0.0.1"
+                    || origin.starts_with("http://localhost:")
+                    || origin == "http://localhost";
+            }
+        }
+    }
+    true
+}
 fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Result<()> {
     let mut buf = [0u8; 4096];
     let n = stream.read(&mut buf)?;
-    let first = String::from_utf8_lossy(&buf[..n])
-        .lines()
-        .next()
-        .unwrap_or("")
-        .to_owned();
+    let req = String::from_utf8_lossy(&buf[..n]);
+    let first = req.lines().next().unwrap_or("").to_owned();
     let parts: Vec<_> = first.split_whitespace().collect();
     match (parts.first().copied(), parts.get(1).copied()) {
         (Some("GET"), Some("/")) => html(
@@ -680,6 +711,13 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
         ),
         (Some("GET"), Some("/health")) => reply(stream, "200 OK", &serde_json::json!({"ok":true})),
         (Some("POST"), Some("/start")) => {
+            if !origin_allowed(&req) {
+                return reply(
+                    stream,
+                    "403 Forbidden",
+                    &serde_json::json!({"error":"forbidden origin"}),
+                );
+            }
             start(state, db);
             reply(
                 stream,
@@ -891,6 +929,7 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
                     "200 OK",
                     &serde_json::json!({
                         "count": entries.len(),
+                        "total_count": tr_engine::strategy_library::strategy_library_count(&db),
                         "strategies": entries,
                     }),
                 ),
@@ -977,7 +1016,7 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
 }
 fn main() -> Result<()> {
     let db = tr_data::runtime_dir().join("bars.sqlite3");
-    let addr = env::var("BACKTESTER_ADDR").unwrap_or_else(|_| "0.0.0.0:8788".into());
+    let addr = env::var("BACKTESTER_ADDR").unwrap_or_else(|_| "127.0.0.1:8788".into());
     let listener = TcpListener::bind(&addr).with_context(|| format!("bind {addr}"))?;
     let bag_count = tr_engine::load_strategy_bag(&strategy_bag_path(&db))
         .entries

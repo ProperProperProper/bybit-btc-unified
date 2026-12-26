@@ -372,6 +372,24 @@ async fn spawn_intracandle_stop_monitor(runner: PaperTradingRunner) {
     });
 }
 
+fn origin_allowed(req: &str) -> bool {
+    for line in req.lines().skip(1) {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((name, val)) = line.split_once(':') {
+            if name.trim().eq_ignore_ascii_case("origin") {
+                let origin = val.trim();
+                return origin.starts_with("http://127.0.0.1:")
+                    || origin == "http://127.0.0.1"
+                    || origin.starts_with("http://localhost:")
+                    || origin == "http://localhost";
+            }
+        }
+    }
+    true
+}
+
 async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u16) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let addr = format!("127.0.0.1:{port}");
@@ -422,11 +440,27 @@ async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u
                 };
                 let req = String::from_utf8_lossy(&buf[..n]);
                 let (status, ctype, body) = if req.starts_with("POST /api/start") {
-                    runner.start();
-                    ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
+                    if !origin_allowed(&req) {
+                        (
+                            "403 Forbidden",
+                            "application/json",
+                            r#"{"error":"forbidden origin"}"#.to_string(),
+                        )
+                    } else {
+                        runner.start();
+                        ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
+                    }
                 } else if req.starts_with("POST /api/stop") {
-                    runner.stop();
-                    ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
+                    if !origin_allowed(&req) {
+                        (
+                            "403 Forbidden",
+                            "application/json",
+                            r#"{"error":"forbidden origin"}"#.to_string(),
+                        )
+                    } else {
+                        runner.stop();
+                        ("200 OK", "application/json", r#"{"ok":true}"#.to_string())
+                    }
                 } else if req.starts_with("GET /api/library") {
                     let db_path = tr_data::runtime_dir().join("bars.sqlite3");
                     let (status, body) =

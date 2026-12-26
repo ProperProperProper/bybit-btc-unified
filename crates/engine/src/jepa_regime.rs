@@ -1,7 +1,7 @@
 //! Lightweight JEPA-style latent-embedding market regime & anomaly detector.
 //!
-//! Strictly informational: surfaces `regime`, `anomaly_alert`, and
-//! `prediction_error` for the dashboard without gating or sizing any trades.
+//! Surfaces `regime`, `anomaly_alert`, and `prediction_error` for regime
+//! telemetry and `STAND_DOWN` gating, aligned with `jepa_analyzer::tag_candles_jepa`.
 
 use serde::{Deserialize, Serialize};
 use tr_core::bar::Bar;
@@ -175,7 +175,7 @@ pub fn evaluate_jepa_regime(bars: &[Bar]) -> Option<JepaRegimeSnapshot> {
     let anomaly_threshold = (err_mean + 2.0 * err_std).max(0.45);
     let anomaly_alert = errors.len() >= 8 && last_err > anomaly_threshold;
 
-    let regime = if last_eff >= 0.35 {
+    let fallback_regime = if last_eff >= 0.35 {
         if last_net_ret >= 0.0 {
             "Trending Up"
         } else {
@@ -186,6 +186,14 @@ pub fn evaluate_jepa_regime(bars: &[Bar]) -> Option<JepaRegimeSnapshot> {
     } else {
         "Mean-Reverting"
     };
+
+    // Align live regime classification with `jepa_analyzer::tag_candles_jepa` so
+    // live `STAND_DOWN` gating evaluates the exact same classifier as `jepa_playbook`.
+    let tags = crate::jepa_analyzer::tag_candles_jepa(bars);
+    let regime = tags
+        .last()
+        .map(|tag| tag.regime.label())
+        .unwrap_or(fallback_regime);
 
     let last_idx = bars.len() - 1;
     // Regime-coupled adaptive quantile shift: demand higher conviction in chop/anomaly,

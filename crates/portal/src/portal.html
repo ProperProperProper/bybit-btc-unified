@@ -1119,7 +1119,8 @@ async function loadPaper() {
   let unrealizedPnl = 0;
   for (const p of posList) {
     if (mark !== null && isFinite(p.qty) && isFinite(p.entry_price)) {
-      const dir = p.strategy_snapshot?.params?.direction === 'Short' ? -1 : 1;
+      const isShort = (p.strategy_snapshot?.params?.direction || '').toLowerCase() === 'short';
+      const dir = isShort ? -1 : 1;
       unrealizedPnl += (mark - p.entry_price) * p.qty * dir;
     }
   }
@@ -1137,6 +1138,8 @@ async function loadPaper() {
 
   // Active Strategy Params
   const alt = d.active_paper_alternative_params;
+  const slPct = alt?.stop_loss_pct ?? d.active_params?.stop_loss_pct;
+  const trailPct = alt?.trailing_stop_pct ?? d.active_params?.trailing_stop_pct;
   document.getElementById('paper-strategy-info').innerHTML = `
     <div style="color:var(--text);font-family:var(--mono);font-size:12px;margin-bottom:6px;">
       ${escapeHtml(d.active_strategy || 'No active strategy loaded')}
@@ -1145,7 +1148,7 @@ async function loadPaper() {
       Config Type: <strong>${escapeHtml(d.active_paper_config_type || '--')}</strong> |
       Candidate: <strong>${escapeHtml(d.active_candidate_id || '--')}</strong> |
       Status: ${escapeHtml(d.status_message || '--')}
-      ${alt ? ` | SL: ${fmtNum(alt.stop_loss_pct, 2)}% | Trail: ${fmtNum(alt.trailing_stop_pct, 2)}%` : ''}
+      ${(slPct != null || trailPct != null) ? ` | SL: ${fmtNum(slPct, 2)}% | Trail: ${fmtNum(trailPct, 2)}%` : ''}
     </div>
   `;
 
@@ -1158,9 +1161,10 @@ async function loadPaper() {
     </tr></thead><tbody>`;
     for (const p of posList) {
       const dir = p.strategy_snapshot?.params?.direction || 'Long';
+      const isShort = (p.strategy_snapshot?.params?.direction || '').toLowerCase() === 'short';
       html += `<tr>
         <td>${escapeHtml(p.symbol || d.active_symbol || 'BTCUSDT')}</td>
-        <td><span class="badge ${dir === 'Short' ? 'warn' : 'ok'}">${escapeHtml(dir.toUpperCase())}</span></td>
+        <td><span class="badge ${isShort ? 'warn' : 'ok'}">${escapeHtml(dir.toUpperCase())}</span></td>
         <td class="num">${fmtNum(p.qty, 4)}</td>
         <td class="num">${fmtUsd(p.entry_price)}</td>
         <td class="num">${fmtUsd(p.peak_price)}</td>
@@ -1343,7 +1347,7 @@ async function loadLibrary() {
       ? payload.strategies
       : (Array.isArray(payload?.items) ? payload.items : []));
 
-  const totalArchived = payload?.total_count ?? payload?.total ?? payload?.total_archived ?? rows.length;
+  const totalArchived = payload?.total_count ?? payload?.count ?? payload?.total ?? payload?.total_archived ?? rows.length;
   const activeCount = rows.length;
 
   let bestScore = -Infinity;
@@ -1394,7 +1398,8 @@ async function loadLibrary() {
     const dd = Number(s.max_drawdown_pct ?? s.max_dd_pct ?? s.max_drawdown ?? s.max_dd);
     const trades = s.trade_count ?? s.trades ?? s.total_trades ?? '--';
     const score = Number(s.score ?? s.composite_score ?? s.fitness_score);
-    const math = s.entry_exit_math
+    const math = ((s.entry_summary || s.exit_summary) ? [s.entry_summary, s.exit_summary].filter(Boolean).join(' / ') : null)
+      ?? s.entry_exit_math
       ?? s.math_summary
       ?? s.description
       ?? ((s.entry_math || s.exit_math) ? [s.entry_math, s.exit_math].filter(Boolean).join(' / ') : null)

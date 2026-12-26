@@ -521,7 +521,7 @@ fn optimize_combined_long_short(
     let (long_cand, short_cand) = (best_long?, best_short?);
     const ALLOC_GRID: [(f64, f64); 1] = [(0.95, 0.95)];
 
-    let mut best: Option<(f64, f64, f64, BacktestResult)> = None;
+    let mut best: Option<(bool, f64, f64, f64, BacktestResult)> = None;
     for (long_alloc, short_alloc) in ALLOC_GRID {
         let combined_params = crate::alternative_grid::CombinedLongShortParams {
             long: long_cand.params.clone(),
@@ -541,14 +541,19 @@ fn optimize_combined_long_short(
             window.len(),
             None,
         ) {
+            let has_both_legs = combined_result_has_both_legs(&result);
             let score = risk_adjusted_score(&result);
-            if best.as_ref().is_none_or(|(best_score, _, _, _)| score > *best_score) {
-                best = Some((score, long_alloc, short_alloc, result));
+            let is_better = best.as_ref().is_none_or(|(best_both, best_score, _, _, _)| {
+                (has_both_legs && !*best_both)
+                    || (has_both_legs == *best_both && score > *best_score)
+            });
+            if is_better {
+                best = Some((has_both_legs, score, long_alloc, short_alloc, result));
             }
         }
     }
 
-    let (_, long_allocation, short_allocation, initial_result) = best?;
+    let (_, _, long_allocation, short_allocation, initial_result) = best?;
     let (long_params, short_params, result) = fine_tune_combined_winner(
         symbol,
         interval_minutes,
@@ -571,9 +576,29 @@ fn optimize_combined_long_short(
     })
 }
 
+fn combined_result_has_both_legs(result: &BacktestResult) -> bool {
+    let mut long_trades = 0usize;
+    let mut short_trades = 0usize;
+    for trade in &result.trades {
+        if let Some(snapshot) = &trade.strategy_snapshot {
+            match snapshot.params.direction {
+                crate::model::TradeDirection::Long => long_trades += 1,
+                crate::model::TradeDirection::Short => short_trades += 1,
+                crate::model::TradeDirection::Combined => {}
+            }
+        }
+    }
+    long_trades >= 1 && short_trades >= 1
+}
+
 fn is_better_combined_result(cand: &BacktestResult, current: &BacktestResult) -> bool {
     if cand.total_trades < 2 || !cand.total_return_pct.is_finite() {
         return false;
+    }
+    let cand_both_legs = combined_result_has_both_legs(cand);
+    let curr_both_legs = combined_result_has_both_legs(current);
+    if cand_both_legs != curr_both_legs {
+        return cand_both_legs;
     }
     let cand_score = risk_adjusted_score(cand);
     let curr_score = risk_adjusted_score(current);

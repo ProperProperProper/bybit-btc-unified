@@ -187,7 +187,7 @@ pub fn list_strategies(
                     max_drawdown_pct, trade_count, score, params_json, source,
                     created_at, updated_at
              FROM strategy_library
-             WHERE LOWER(regime) = LOWER(?1)
+             WHERE LOWER(direction) = 'combined' AND LOWER(regime) = LOWER(?1)
              ORDER BY score DESC, updated_at DESC
              LIMIT ?2",
         )?;
@@ -202,6 +202,7 @@ pub fn list_strategies(
                     max_drawdown_pct, trade_count, score, params_json, source,
                     created_at, updated_at
              FROM strategy_library
+             WHERE LOWER(direction) = 'combined'
              ORDER BY score DESC, updated_at DESC
              LIMIT ?1",
         )?;
@@ -228,7 +229,7 @@ pub fn best_strategy_for_regime(
                 max_drawdown_pct, trade_count, score, params_json, source,
                 created_at, updated_at
          FROM strategy_library
-         WHERE LOWER(regime) = LOWER(?1)
+         WHERE LOWER(direction) = 'combined' AND LOWER(regime) = LOWER(?1)
          ORDER BY score DESC, updated_at DESC
          LIMIT 1",
     )?;

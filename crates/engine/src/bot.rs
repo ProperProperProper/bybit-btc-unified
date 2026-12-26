@@ -889,11 +889,17 @@ impl PaperTradingBot {
         bot
     }
 
-    /// Reloads `jepa_regime_playbook.json` from `tr_data::runtime_dir()` when its mtime changes,
-    /// and returns the current JEPA regime label if the playbook recommends `STAND_DOWN`.
+    /// Reloads `jepa_regime_playbook.json` from `self.config_root` (falling back to
+    /// `tr_data::runtime_dir()`) when its mtime changes, and returns the current JEPA
+    /// regime label if the playbook recommends `STAND_DOWN`.
     fn active_jepa_playbook_stand_down_regime(&mut self) -> Option<String> {
         let regime = self.jepa_regime.as_ref()?.regime.as_str();
-        let path = tr_data::runtime_dir().join("jepa_regime_playbook.json");
+        let config_path = self.config_root.join("jepa_regime_playbook.json");
+        let path = if config_path.exists() {
+            config_path
+        } else {
+            tr_data::runtime_dir().join("jepa_regime_playbook.json")
+        };
         let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
         match mtime {
             Some(current_mtime) => {

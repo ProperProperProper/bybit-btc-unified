@@ -1013,6 +1013,8 @@ pub struct AlternativeGridReplay {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AlternativeGridOpenPosition {
+    #[serde(default)]
+    pub direction: TradeDirection,
     pub entry_timestamp: i64,
     pub entry_price: f64,
     pub initial_quantity: f64,
@@ -1024,7 +1026,7 @@ fn default_safety_ema_fast() -> usize {
 }
 
 fn default_safety_ema_slow() -> usize {
-    3
+    12
 }
 
 fn default_exit_stack() -> Vec<GridExitFamily> {
@@ -1062,8 +1064,11 @@ impl AlternativeGridParams {
                 self.safety_ema_fast, self.safety_ema_slow
             ));
         }
-        if self.levels == 0 {
-            return Err("alternative strategy levels must be greater than zero".into());
+        if !(1..=8).contains(&self.levels) {
+            return Err(format!(
+                "alternative strategy levels {} out of bounds (1..=8)",
+                self.levels
+            ));
         }
         if let Some(alloc) = self.allocation {
             if !alloc.is_finite() || alloc <= 0.0 || alloc > 1.0 {
