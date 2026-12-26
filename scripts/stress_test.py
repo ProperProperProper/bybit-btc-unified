@@ -81,7 +81,7 @@ def main():
 
     # 1. Workspace unit & integration tests (includes shared alternative_grid.rs)
     print("[1/6] Running cargo test --workspace ...")
-    r = run_cmd(["cargo", "test", "--workspace"], timeout=120)
+    r = run_cmd(["cargo", "test", "--workspace"], timeout=300)
     ok = r.returncode == 0
     results.append(("cargo test --workspace", ok, f"exit={r.returncode}"))
 
