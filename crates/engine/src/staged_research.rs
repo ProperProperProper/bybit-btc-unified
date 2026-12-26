@@ -1235,6 +1235,7 @@ fn pair_family_key(params: &AlternativeGridParams) -> String {
     let dir = match params.direction {
         crate::model::TradeDirection::Long => "long",
         crate::model::TradeDirection::Short => "short",
+        crate::model::TradeDirection::Combined => "combined",
     };
     format!(
         "{}::{}::{}",

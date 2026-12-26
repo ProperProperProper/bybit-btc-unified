@@ -21,7 +21,6 @@ debug = true
 [workspace.dependencies]
 tr-core = { path = "crates/core" }
 tr-proto = { path = "crates/proto" }
-tr-data = { path = "crates/data" }
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 serde = { version = "1", features = ["derive"] }

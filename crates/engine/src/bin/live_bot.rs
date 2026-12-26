@@ -565,7 +565,7 @@ fn resolve_effective_max_daily_loss_usd(
     } else if let Some(wb) = wallet_balance.filter(|b| b.is_finite() && *b > 0.0) {
         wb * 0.20
     } else {
-        f64::INFINITY
+        0.0
     }
 }
 
@@ -1446,21 +1446,49 @@ fn main() {
         rt.handle().clone(),
     );
 
-    loop {
-        sync_strategy_from_paper_root(&cfg.config_root);
-        rt.block_on(sync_and_reconcile_once(
-            &cfg.config_root,
-            &client,
-            &runner,
-            &armed,
-            &live_state,
-            &exec_lock,
-            &last_strategy_qty,
-            cfg.tick_secs,
-            cfg.max_daily_loss_usd,
-        ));
-        std::thread::sleep(Duration::from_secs(cfg.tick_secs));
-    }
+    rt.block_on(async {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        loop {
+            sync_strategy_from_paper_root(&cfg.config_root);
+            sync_and_reconcile_once(
+                &cfg.config_root,
+                &client,
+                &runner,
+                &armed,
+                &live_state,
+                &exec_lock,
+                &last_strategy_qty,
+                cfg.tick_secs,
+                cfg.max_daily_loss_usd,
+            )
+            .await;
+
+            tokio::select! {
+                _ = tokio::signal::ctrl_c() => {
+                    println!("shutdown requested (SIGINT); stopping live bot");
+                    if !runner.shutdown() {
+                        eprintln!("warning: paper runner shutdown was not acknowledged");
+                    }
+                    break;
+                }
+                _ = async {
+                    if let Some(sig) = terminate.as_mut() {
+                        sig.recv().await;
+                    } else {
+                        std::future::pending::<()>().await;
+                    }
+                } => {
+                    println!("termination requested (SIGTERM); stopping live bot");
+                    if !runner.shutdown() {
+                        eprintln!("warning: paper runner shutdown was not acknowledged");
+                    }
+                    break;
+                }
+                _ = tokio::time::sleep(Duration::from_secs(cfg.tick_secs)) => {}
+            }
+        }
+    });
 }
 
 #[cfg(test)]
@@ -1677,10 +1705,10 @@ mod tests {
 
     #[test]
     fn live_bot_dynamic_daily_loss_and_95pct_sizing_edge_cases() {
-        // Default 0.0 uses 20% of wallet balance; missing/invalid wallet returns INFINITY
+        // Default 0.0 uses 20% of wallet balance; missing/invalid wallet fails closed (0.0)
         assert!((resolve_effective_max_daily_loss_usd(0.0, Some(1000.0)) - 200.0).abs() < 1e-9);
-        assert!(resolve_effective_max_daily_loss_usd(0.0, None).is_infinite());
-        assert!(resolve_effective_max_daily_loss_usd(0.0, Some(f64::NAN)).is_infinite());
+        assert_eq!(resolve_effective_max_daily_loss_usd(0.0, None), 0.0);
+        assert_eq!(resolve_effective_max_daily_loss_usd(0.0, Some(f64::NAN)), 0.0);
         // Explicit positive override is respected
         assert!((resolve_effective_max_daily_loss_usd(50.0, Some(1000.0)) - 50.0).abs() < 1e-9);
 

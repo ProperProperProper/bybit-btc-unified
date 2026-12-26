@@ -49,7 +49,6 @@ struct JsonRpcRequest {
 #[derive(Debug, Serialize)]
 struct JsonRpcResponse {
     jsonrpc: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
     id: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     result: Option<Value>,
@@ -121,7 +120,14 @@ impl McpServer {
     }
 
     async fn handle_request(&self, req: JsonRpcRequest) -> Option<JsonRpcResponse> {
-        let is_notification = req.id.is_none();
+        if req.id.is_none() {
+            if req.method == "notifications/initialized" {
+                eprintln!("[bybit_mcp] client initialized");
+            } else {
+                eprintln!("[bybit_mcp] ignoring notification: {}", req.method);
+            }
+            return None;
+        }
 
         match req.method.as_str() {
             "initialize" => Some(JsonRpcResponse::ok(
@@ -139,11 +145,7 @@ impl McpServer {
             )),
             "notifications/initialized" => {
                 eprintln!("[bybit_mcp] client initialized");
-                if is_notification {
-                    None
-                } else {
-                    Some(JsonRpcResponse::ok(req.id, json!({})))
-                }
+                Some(JsonRpcResponse::ok(req.id, json!({})))
             }
             "ping" => Some(JsonRpcResponse::ok(req.id, json!({}))),
             "tools/list" => Some(JsonRpcResponse::ok(
@@ -170,18 +172,11 @@ impl McpServer {
                 let result = self.call_tool(name, &args).await;
                 Some(JsonRpcResponse::ok(req.id, result))
             }
-            other => {
-                if is_notification {
-                    eprintln!("[bybit_mcp] ignoring unknown notification: {other}");
-                    None
-                } else {
-                    Some(JsonRpcResponse::err(
-                        req.id,
-                        -32601,
-                        format!("Method not found: {other}"),
-                    ))
-                }
-            }
+            other => Some(JsonRpcResponse::err(
+                req.id,
+                -32601,
+                format!("Method not found: {other}"),
+            )),
         }
     }
 
@@ -268,7 +263,7 @@ impl McpServer {
     }
 
     async fn tool_get_system_health(&self) -> Value {
-        let bt_url = format!("{}/results", self.config.backtester_url);
+        let bt_url = format!("{}/status", self.config.backtester_url);
         let paper_url = format!("{}/api/status", self.config.paper_bot_url);
         let live_url = format!("{}/api/status", self.config.live_bot_url);
 
@@ -637,5 +632,44 @@ mod tests {
 
         let notif = r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#;
         assert!(server.handle_line(notif).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn test_parse_error_serializes_null_id() {
+        let server = test_server();
+        let resp = server
+            .handle_line("{not valid json")
+            .await
+            .expect("parse error must return a JSON-RPC error response");
+
+        assert!(resp.result.is_none());
+        let err = resp.error.as_ref().expect("expected error object");
+        assert_eq!(err.code, -32700);
+
+        let serialized = serde_json::to_value(&resp).expect("serialize response");
+        assert_eq!(serialized.get("id"), Some(&Value::Null));
+        assert_eq!(serialized["jsonrpc"], "2.0");
+        assert_eq!(serialized["error"]["code"], -32700);
+    }
+
+    #[tokio::test]
+    async fn test_notifications_without_id_return_none() {
+        let server = test_server();
+
+        let notifications = [
+            r#"{"jsonrpc":"2.0","method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            r#"{"jsonrpc":"2.0","method":"ping"}"#,
+            r#"{"jsonrpc":"2.0","method":"tools/list","params":{}}"#,
+            r#"{"jsonrpc":"2.0","method":"tools/call","params":{"name":"get_system_health","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","method":"unknown/method"}"#,
+        ];
+
+        for notif in notifications {
+            assert!(
+                server.handle_line(notif).await.is_none(),
+                "expected no response for notification: {notif}"
+            );
+        }
     }
 }

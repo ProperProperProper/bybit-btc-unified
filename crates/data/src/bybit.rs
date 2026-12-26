@@ -1720,13 +1720,6 @@ impl BybitClient {
 
     pub async fn fetch_last_price(&self) -> Result<f64> {
         let now_ms = chrono::Utc::now().timestamp_millis();
-        if let Some((ts, bid, ask)) = *self.latest_bbo.read().await
-            && timestamp_is_fresh(now_ms, ts, 30_000)
-            && bid > 0.0
-            && ask >= bid
-        {
-            return Ok((bid + ask) / 2.0);
-        }
         if let Some((ts, price)) = *self.latest_rest_quote.read().await
             && timestamp_is_fresh(now_ms, ts, 4_999)
         {

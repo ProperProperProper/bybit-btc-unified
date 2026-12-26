@@ -290,6 +290,7 @@ fn has_open_position(snap: &tr_engine::BotSnapshot) -> bool {
 async fn spawn_intracandle_stop_monitor(runner: PaperTradingRunner) {
     tokio::spawn(async move {
         let mut last_trigger = std::time::Instant::now() - Duration::from_secs(60);
+        let mut last_check = std::time::Instant::now() - Duration::from_secs(1);
         loop {
             let Ok(mut ws) =
                 tr_data::ws::Socket::connect("wss://stream.bybit.com/v5/public/linear").await
@@ -316,6 +317,10 @@ async fn spawn_intracandle_stop_monitor(runner: PaperTradingRunner) {
                 let Some(live_price) = price_opt else {
                     continue;
                 };
+                if last_check.elapsed() < Duration::from_millis(500) {
+                    continue;
+                }
+                last_check = std::time::Instant::now();
                 let snap = runner.get_snapshot();
                 if !snap.running || !has_open_position(&snap) {
                     continue;
@@ -331,13 +336,26 @@ async fn spawn_intracandle_stop_monitor(runner: PaperTradingRunner) {
                         }
                     }
                 }
-                if !breached
-                    && let Some(pos) = snap.positions.values().find(|p| p.qty > 0.0)
-                    && pos.entry_price > 0.0
-                {
-                    let adverse_pct = ((live_price - pos.entry_price).abs() / pos.entry_price) * 100.0;
-                    if adverse_pct >= 2.5 {
-                        breached = true;
+                if !breached {
+                    for pos in snap.positions.values().filter(|p| p.qty > 0.0 && p.entry_price > 0.0)
+                    {
+                        let adverse_pct = match pos
+                            .strategy_snapshot
+                            .as_ref()
+                            .map(|s| s.params.direction)
+                        {
+                            Some(tr_engine::model::TradeDirection::Short) => {
+                                ((live_price - pos.entry_price) / pos.entry_price) * 100.0
+                            }
+                            Some(tr_engine::model::TradeDirection::Long) => {
+                                ((pos.entry_price - live_price) / pos.entry_price) * 100.0
+                            }
+                            _ => ((live_price - pos.entry_price).abs() / pos.entry_price) * 100.0,
+                        };
+                        if adverse_pct >= 2.5 {
+                            breached = true;
+                            break;
+                        }
                     }
                 }
                 if breached && last_trigger.elapsed() >= Duration::from_secs(5) {
@@ -368,6 +386,7 @@ async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u
     tokio::spawn(async move {
         loop {
             let Ok((mut stream, _)) = listener.accept().await else {
+                tokio::time::sleep(Duration::from_millis(50)).await;
                 continue;
             };
             if active_requests.fetch_add(1, Ordering::AcqRel) >= 32 {

@@ -170,9 +170,11 @@ impl MarketData for Markets {
         let tf = btc_timeframe(tf);
         let raw_bars = self.bybit.fetch_trailing_candles_for_tf(tf).await?;
         self.cache_store_for_tf(tf, &raw_bars)?;
-        let raw_bars = end.map_or(raw_bars.clone(), |end_ts| {
+        let raw_bars = if let Some(end_ts) = end {
             raw_bars.into_iter().filter(|b| b.ts < end_ts).collect()
-        });
+        } else {
+            raw_bars
+        };
         let candles = Self::production_candles_for_tf(
             tf,
             &raw_bars,

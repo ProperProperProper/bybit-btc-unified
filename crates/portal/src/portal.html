@@ -674,7 +674,7 @@ async function loadJepa() {
   document.getElementById('jepa-analysis-json').textContent = fmtJson(an.data);
   document.getElementById('jepa-playbook-json').textContent = fmtJson(pb.data);
 
-  const a = an.data || {};
+  const a = (an.data && an.data.jepa_analysis) || an.data || {};
   const p = pb.data || {};
   const standDown = p.stand_down ?? a.stand_down ?? (p.action === 'STAND_DOWN') ?? false;
   const regime = a.regime ?? a.current_regime ?? p.regime ?? '--';
@@ -702,7 +702,7 @@ async function loadJepa() {
       for (let j = 0; j < matrix[i].length; j++) {
         const v = Number(matrix[i][j]);
         const alpha = isFinite(v) ? Math.min(0.65, Math.max(0.05, v * 0.75)) : 0.05;
-        const txt = isFinite(v) ? (v * 100).toFixed(1) + '%' : String(matrix[i][j]);
+        const txt = isFinite(v) ? (v * 100).toFixed(1) + '%' : escapeHtml(String(matrix[i][j]));
         html += `<td style="background:rgba(56,189,248,${alpha.toFixed(2)});">${txt}</td>`;
       }
       html += '</tr>';
@@ -765,13 +765,19 @@ async function loadDocs() {
 
 function renderMarkdown(md) {
   let html = escapeHtml(md);
-  html = html.replace(/```([\s\S]*?)```/g, '<pre><code>$1</code></pre>');
+  const codeBlocks = [];
+  html = html.replace(/```([\s\S]*?)```/g, (_, code) => {
+    const idx = codeBlocks.length;
+    codeBlocks.push(`<pre><code>${code}</code></pre>`);
+    return `%%CODEBLOCK_${idx}%%`;
+  });
   html = html.replace(/^### (.*)$/gm, '<h3>$1</h3>');
   html = html.replace(/^## (.*)$/gm, '<h2>$1</h2>');
   html = html.replace(/^# (.*)$/gm, '<h1>$1</h1>');
   html = html.replace(/`([^`]+)`/g, '<code>$1</code>');
   html = html.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
   html = html.replace(/\n/g, '<br/>');
+  html = html.replace(/%%CODEBLOCK_(\d+)%%/g, (_, i) => codeBlocks[Number(i)]);
   return html;
 }
 

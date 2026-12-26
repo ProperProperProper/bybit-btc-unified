@@ -3233,8 +3233,8 @@ impl PaperTradingBot {
                 // The recovery helper already rate-limits REST attempts, but
                 // without the bot-level pause this branch is reached on every
                 // runner tick and repeatedly scans the cache/logs the same
-                // failure. Use the same bounded retry window as BBO recovery;
-                // freshness remains mandatory when the retry runs.
+                // failure. Use a bounded retry window; freshness remains
+                // mandatory when the retry runs.
                 self.network_retry_after_ts = Some(now_ts + PAPER_DATA_RETRY_SECS);
                 tracing::error!(symbol = %sym, "paper decision blocked because latest 5m candle is stale");
                 continue;

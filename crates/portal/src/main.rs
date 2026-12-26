@@ -155,10 +155,50 @@ async fn main() -> Result<()> {
     }
 }
 
+enum ReadOutcome {
+    Request(HttpRequest),
+    PayloadTooLarge,
+    Closed,
+}
+
+fn is_allowed_origin(port: u16, origin: &str) -> bool {
+    origin == format!("http://127.0.0.1:{port}") || origin == format!("http://localhost:{port}")
+}
+
+fn allowed_cors_origin(port: u16, req_origin: Option<&str>) -> String {
+    if let Some(origin) = req_origin
+        && is_allowed_origin(port, origin)
+    {
+        return origin.to_string();
+    }
+    format!("http://127.0.0.1:{port}")
+}
+
 async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Result<()> {
-    let Some(req) = read_http_request(&mut stream).await? else {
-        return Ok(());
+    let default_cors = allowed_cors_origin(state.cfg.port, None);
+    let req = match read_http_request(&mut stream).await? {
+        ReadOutcome::Request(req) => req,
+        ReadOutcome::PayloadTooLarge => {
+            let body = serde_json::json!({
+                "error": "payload_too_large",
+                "max_bytes": MAX_REQUEST_BYTES
+            });
+            write_response(
+                &mut stream,
+                413,
+                "Payload Too Large",
+                "application/json",
+                body.to_string().as_bytes(),
+                &default_cors,
+            )
+            .await?;
+            return Ok(());
+        }
+        ReadOutcome::Closed => return Ok(()),
     };
+
+    let req_origin = req.headers.get("origin").map(String::as_str);
+    let cors_origin = allowed_cors_origin(state.cfg.port, req_origin);
 
     let (path, query) = match req.target.split_once('?') {
         Some((p, q)) => (p, Some(q)),
@@ -166,7 +206,27 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
     };
 
     if req.method == "OPTIONS" {
-        write_response(&mut stream, 204, "No Content", "text/plain", &[]).await?;
+        write_response(&mut stream, 204, "No Content", "text/plain", &[], &cors_origin).await?;
+        return Ok(());
+    }
+
+    if req.method == "POST"
+        && let Some(origin) = req_origin
+        && !is_allowed_origin(state.cfg.port, origin)
+    {
+        let body = serde_json::json!({
+            "error": "forbidden_origin",
+            "origin": origin
+        });
+        write_response(
+            &mut stream,
+            403,
+            "Forbidden",
+            "application/json",
+            body.to_string().as_bytes(),
+            &cors_origin,
+        )
+        .await?;
         return Ok(());
     }
 
@@ -178,19 +238,21 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
                 "OK",
                 "text/html; charset=utf-8",
                 PORTAL_HTML.as_bytes(),
+                &cors_origin,
             )
             .await?;
         }
         ("GET", "/api/health") => {
             let health = probe_all_services(&state).await;
             let body = serde_json::to_vec(&health)?;
-            write_response(&mut stream, 200, "OK", "application/json", &body).await?;
+            write_response(&mut stream, 200, "OK", "application/json", &body, &cors_origin).await?;
         }
         ("GET", "/docs/thesis_paper.pdf") => {
             serve_doc_file(
                 &mut stream,
                 &state.cfg.docs_dir.join("thesis_paper.pdf"),
                 "application/pdf",
+                &cors_origin,
             )
             .await?;
         }
@@ -199,10 +261,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
                 &mut stream,
                 &state.cfg.docs_dir.join("ARCHITECTURE_MAP.md"),
                 "text/markdown; charset=utf-8",
+                &cors_origin,
             )
             .await?;
         }
-        ("GET" | "POST", p) if p.starts_with("/api/backtester") => {
+        ("GET" | "POST", p) if p == "/api/backtester" || p.starts_with("/api/backtester/") => {
             let suffix = p.strip_prefix("/api/backtester").unwrap_or("");
             proxy_request(
                 &mut stream,
@@ -211,10 +274,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
                 suffix,
                 query,
                 &req,
+                &cors_origin,
             )
             .await?;
         }
-        ("GET" | "POST", p) if p.starts_with("/api/paper") => {
+        ("GET" | "POST", p) if p == "/api/paper" || p.starts_with("/api/paper/") => {
             let suffix = p.strip_prefix("/api/paper").unwrap_or("");
             proxy_request(
                 &mut stream,
@@ -223,10 +287,11 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
                 suffix,
                 query,
                 &req,
+                &cors_origin,
             )
             .await?;
         }
-        ("GET" | "POST", p) if p.starts_with("/api/live") => {
+        ("GET" | "POST", p) if p == "/api/live" || p.starts_with("/api/live/") => {
             let suffix = p.strip_prefix("/api/live").unwrap_or("");
             proxy_request(
                 &mut stream,
@@ -235,6 +300,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
                 suffix,
                 query,
                 &req,
+                &cors_origin,
             )
             .await?;
         }
@@ -250,6 +316,7 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
                 "Not Found",
                 "application/json",
                 body.to_string().as_bytes(),
+                &cors_origin,
             )
             .await?;
         }
@@ -258,15 +325,19 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
     Ok(())
 }
 
-async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>> {
+async fn read_http_request(stream: &mut TcpStream) -> Result<ReadOutcome> {
     let mut buf = Vec::with_capacity(4096);
     let mut chunk = [0u8; 4096];
+    let read_timeout = Duration::from_secs(10);
 
     let header_end = loop {
-        let n = stream.read(&mut chunk).await?;
+        let n = match tokio::time::timeout(read_timeout, stream.read(&mut chunk)).await {
+            Ok(res) => res?,
+            Err(_) => return Ok(ReadOutcome::Closed),
+        };
         if n == 0 {
             if buf.is_empty() {
-                return Ok(None);
+                return Ok(ReadOutcome::Closed);
             }
             break None;
         }
@@ -275,18 +346,22 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>
             break Some(pos);
         }
         if buf.len() > MAX_REQUEST_BYTES {
-            return Ok(None);
+            return Ok(ReadOutcome::PayloadTooLarge);
         }
     };
 
     let Some(header_end) = header_end else {
-        return Ok(None);
+        return Ok(ReadOutcome::Closed);
     };
+
+    if header_end > MAX_REQUEST_BYTES {
+        return Ok(ReadOutcome::PayloadTooLarge);
+    }
 
     let header_str = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = header_str.split("\r\n");
     let Some(request_line) = lines.next() else {
-        return Ok(None);
+        return Ok(ReadOutcome::Closed);
     };
     let mut parts = request_line.split_whitespace();
     let method = parts.next().unwrap_or("GET").to_uppercase();
@@ -302,8 +377,11 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>
     let content_length: usize = headers
         .get("content-length")
         .and_then(|v| v.parse().ok())
-        .unwrap_or(0)
-        .min(MAX_REQUEST_BYTES);
+        .unwrap_or(0);
+
+    if content_length > MAX_REQUEST_BYTES {
+        return Ok(ReadOutcome::PayloadTooLarge);
+    }
 
     let body_start = header_end + 4;
     let mut body = if buf.len() > body_start {
@@ -314,7 +392,10 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>
 
     while body.len() < content_length {
         let to_read = (content_length - body.len()).min(chunk.len());
-        let n = stream.read(&mut chunk[..to_read]).await?;
+        let n = match tokio::time::timeout(read_timeout, stream.read(&mut chunk[..to_read])).await {
+            Ok(res) => res?,
+            Err(_) => return Ok(ReadOutcome::Closed),
+        };
         if n == 0 {
             break;
         }
@@ -322,7 +403,7 @@ async fn read_http_request(stream: &mut TcpStream) -> Result<Option<HttpRequest>
     }
     body.truncate(content_length);
 
-    Ok(Some(HttpRequest {
+    Ok(ReadOutcome::Request(HttpRequest {
         method,
         target,
         headers,
@@ -388,6 +469,7 @@ async fn proxy_request(
     suffix: &str,
     query: Option<&str>,
     req: &HttpRequest,
+    cors_origin: &str,
 ) -> Result<()> {
     let path_part = if suffix.is_empty() { "/" } else { suffix };
     let target_url = match query {
@@ -419,7 +501,7 @@ async fn proxy_request(
                 .unwrap_or("application/json")
                 .to_string();
             let bytes = resp.bytes().await.unwrap_or_default();
-            write_response(stream, code, reason, &content_type, &bytes).await?;
+            write_response(stream, code, reason, &content_type, &bytes, cors_origin).await?;
         }
         Err(err) => {
             let payload = serde_json::json!({
@@ -433,6 +515,7 @@ async fn proxy_request(
                 "Bad Gateway",
                 "application/json",
                 payload.to_string().as_bytes(),
+                cors_origin,
             )
             .await?;
         }
@@ -445,12 +528,13 @@ async fn serve_doc_file(
     stream: &mut TcpStream,
     path: &PathBuf,
     content_type: &str,
+    cors_origin: &str,
 ) -> Result<()> {
     let p = path.clone();
     let read_res = tokio::task::spawn_blocking(move || std::fs::read(&p)).await?;
     match read_res {
         Ok(bytes) => {
-            write_response(stream, 200, "OK", content_type, &bytes).await?;
+            write_response(stream, 200, "OK", content_type, &bytes, cors_origin).await?;
         }
         Err(err) => {
             let payload = serde_json::json!({
@@ -464,6 +548,7 @@ async fn serve_doc_file(
                 "Not Found",
                 "application/json",
                 payload.to_string().as_bytes(),
+                cors_origin,
             )
             .await?;
         }
@@ -477,12 +562,14 @@ async fn write_response(
     reason: &str,
     content_type: &str,
     body: &[u8],
+    cors_origin: &str,
 ) -> Result<()> {
     let header = format!(
         "HTTP/1.1 {status} {reason}\r\n\
          Content-Type: {content_type}\r\n\
          Content-Length: {}\r\n\
-         Access-Control-Allow-Origin: *\r\n\
+         Access-Control-Allow-Origin: {cors_origin}\r\n\
+         Vary: Origin\r\n\
          Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n\
          Access-Control-Allow-Headers: Content-Type\r\n\
          Cache-Control: no-store\r\n\
