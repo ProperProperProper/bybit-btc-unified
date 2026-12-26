@@ -1022,26 +1022,37 @@ function renderBacktesterChart(payload) {
   }
 
   const stratIndicators = [];
-  const primaryEntries = payload.long_params?.entries || payload.short_params?.entries || [];
-  if (Array.isArray(primaryEntries) && primaryEntries.length > 0) {
-    const closesAll = all.map(b => b.c);
-    for (const ent of primaryEntries) {
+  const closesAll = all.map(b => b.c);
+  const legSets = [
+    { tag: 'L', params: payload.long_params, accent: '#a855f7', accent2: '#ec4899', band: 'rgba(168,85,247,0.45)' },
+    { tag: 'S', params: payload.short_params, accent: '#14b8a6', accent2: '#f43f5e', band: 'rgba(20,184,166,0.45)' },
+  ];
+  for (const leg of legSets) {
+    const p = leg.params;
+    if (!p) continue;
+    const entries = Array.isArray(p.entries) ? p.entries : [];
+    for (const ent of entries) {
       if (ent.CustomExpression) {
         const ce = ent.CustomExpression;
         const ef = calcEma(closesAll, ce.fast_period || 7);
         const es = calcEma(closesAll, ce.slow_period || 13);
-        drawSeries(ef, '#a855f7', false, 1.4);
-        drawSeries(es, '#ec4899', false, 1.4);
+        drawSeries(ef, leg.accent, false, 1.4);
+        drawSeries(es, leg.accent2, false, 1.4);
         if (ce.atr_period && ce.threshold) {
           const atr = calcAtr(all, ce.atr_period);
-          const upper = es.map((v, i) => v + atr[i] * ce.threshold);
-          const lower = es.map((v, i) => v - atr[i] * ce.threshold);
-          drawSeries(upper, 'rgba(168,85,247,0.45)', true, 1.1);
-          drawSeries(lower, 'rgba(168,85,247,0.45)', true, 1.1);
-          stratIndicators.push(`<span style="color:#a855f7;">&#9644; Entry EMA(${ce.fast_period}/${ce.slow_period}) &plusmn; ${Number(ce.threshold).toFixed(2)}&times;ATR(${ce.atr_period})</span>`);
+          drawSeries(es.map((v, i) => v + atr[i] * ce.threshold), leg.band, true, 1.1);
+          drawSeries(es.map((v, i) => v - atr[i] * ce.threshold), leg.band, true, 1.1);
+          stratIndicators.push(`<span style="color:${leg.accent};">&#9644; [${leg.tag}] EMA(${ce.fast_period}/${ce.slow_period}) &plusmn; ${Number(ce.threshold).toFixed(2)}&times;ATR(${ce.atr_period})</span>`);
         } else {
-          stratIndicators.push(`<span style="color:#a855f7;">&#9644; Entry EMA(${ce.fast_period}/${ce.slow_period})</span>`);
+          stratIndicators.push(`<span style="color:${leg.accent};">&#9644; [${leg.tag}] EMA(${ce.fast_period}/${ce.slow_period})</span>`);
         }
+      } else if (ent.VolatilityExpansion) {
+        const ve = ent.VolatilityExpansion;
+        const atr = calcAtr(all, ve.atr_period || 14);
+        const mult = Number(ve.min_range_atr) || 1.5;
+        drawSeries(closesAll.map((c, i) => c + atr[i] * mult), leg.band, true, 1.2);
+        drawSeries(closesAll.map((c, i) => c - atr[i] * mult), leg.band, true, 1.2);
+        stratIndicators.push(`<span style="color:${leg.accent};">&#9476; [${leg.tag}] VolExp &plusmn; ${mult.toFixed(2)}&times;ATR(${ve.atr_period})</span>`);
       } else if (ent.Breakout) {
         const lb = Math.max(2, Math.round(ent.Breakout.lookback || 20));
         const hi = all.map((_, i) => {
@@ -1054,13 +1065,29 @@ function renderBacktesterChart(payload) {
           for (let j = Math.max(0, i - lb); j < i; j++) if (all[j].l < m) m = all[j].l;
           return isFinite(m) ? m : NaN;
         });
-        drawSeries(hi, 'rgba(168,85,247,0.75)', true, 1.2);
-        drawSeries(lo, 'rgba(168,85,247,0.75)', true, 1.2);
-        stratIndicators.push(`<span style="color:#a855f7;">&#9476; Donchian(${lb})</span>`);
-      } else if (ent.EmaSlope || ent.MeanReversion) {
-        const ep = (ent.EmaSlope || ent.MeanReversion).ema_period || 20;
-        drawSeries(calcEma(closesAll, ep), '#a855f7', false, 1.4);
-        stratIndicators.push(`<span style="color:#a855f7;">&#9644; Entry EMA(${ep})</span>`);
+        drawSeries(hi, leg.band, true, 1.2);
+        drawSeries(lo, leg.band, true, 1.2);
+        stratIndicators.push(`<span style="color:${leg.accent};">&#9476; [${leg.tag}] Donchian(${lb})</span>`);
+      } else if (ent.EmaSlope || ent.MeanReversion || ent.EmaCross) {
+        const e = ent.EmaSlope || ent.MeanReversion || ent.EmaCross;
+        if (e.ema_period) {
+          drawSeries(calcEma(closesAll, e.ema_period), leg.accent, false, 1.4);
+          stratIndicators.push(`<span style="color:${leg.accent};">&#9644; [${leg.tag}] EMA(${e.ema_period})</span>`);
+        } else if (e.fast_period && e.slow_period) {
+          drawSeries(calcEma(closesAll, e.fast_period), leg.accent, false, 1.4);
+          drawSeries(calcEma(closesAll, e.slow_period), leg.accent2, false, 1.4);
+          stratIndicators.push(`<span style="color:${leg.accent};">&#9644; [${leg.tag}] EMA(${e.fast_period}/${e.slow_period})</span>`);
+        }
+      }
+    }
+    const exits = Array.isArray(p.exits) ? p.exits : [];
+    for (const ex of exits) {
+      if (ex.Ratchet && ex.Ratchet.atr_period) {
+        const r = ex.Ratchet;
+        const atr = calcAtr(all, r.atr_period);
+        drawSeries(closesAll.map((c, i) => c + atr[i]), 'rgba(244,63,94,0.45)', true, 1.0);
+        drawSeries(closesAll.map((c, i) => c - atr[i]), 'rgba(244,63,94,0.45)', true, 1.0);
+        stratIndicators.push(`<span style="color:#f43f5e;">&#9476; [${leg.tag}] Ratchet ATR(${r.atr_period})</span>`);
       }
     }
   }
