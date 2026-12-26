@@ -13,3 +13,7 @@ __pycache__/
 config/latest_backtest_report.json
 config/jepa_regime_playbook.json
 .env
+
+jepa_trainer/.venv/
+jepa_trainer/__pycache__/
+config/neural_jepa.pt
