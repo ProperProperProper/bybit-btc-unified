@@ -496,6 +496,12 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                 &combined_candidate,
                                 &candles,
                             );
+                            let bag_path = strategy_bag_path(&db);
+                            let _ = tr_engine::update_strategy_bag(
+                                &bag_path,
+                                &analysis,
+                                &combined_candidate,
+                            );
                             let dominant_regime = analysis
                                 .regime_counts
                                 .iter()
