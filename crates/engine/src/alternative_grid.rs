@@ -2991,28 +2991,37 @@ pub fn evaluate_direct_math_signal(
         return (false, false, safety_exit || stop_hit);
     }
 
-    // Evaluate entry stack directly via closed-form causal math on bar `i`.
+    // Evaluate entry stack directly via closed-form causal math on bar `i`
+    // using each entry's own indicator periods (None forces per-entry computation).
     match params.direction {
         TradeDirection::Long => {
-            let fired = params.entries.iter().copied().any(|entry| {
-                entry_signal(entry, i, candles, Some(&safety_fast), Some(&safety_slow), Some(&atr_vals))
-            });
+            let fired = params
+                .entries
+                .iter()
+                .copied()
+                .any(|entry| entry_signal(entry, i, candles, None, None, None));
             (fired, false, false)
         }
         TradeDirection::Short => {
-            let fired = params.entries.iter().copied().any(|entry| {
-                entry_signal_short(entry, i, candles, Some(&safety_fast), Some(&safety_slow), Some(&atr_vals))
-            });
+            let fired = params
+                .entries
+                .iter()
+                .copied()
+                .any(|entry| entry_signal_short(entry, i, candles, None, None, None));
             (false, fired, false)
         }
         #[allow(unreachable_patterns)]
         _ => {
-            let long_fired = params.entries.iter().copied().any(|entry| {
-                entry_signal(entry, i, candles, Some(&safety_fast), Some(&safety_slow), Some(&atr_vals))
-            });
-            let short_fired = params.entries.iter().copied().any(|entry| {
-                entry_signal_short(entry, i, candles, Some(&safety_fast), Some(&safety_slow), Some(&atr_vals))
-            });
+            let long_fired = params
+                .entries
+                .iter()
+                .copied()
+                .any(|entry| entry_signal(entry, i, candles, None, None, None));
+            let short_fired = params
+                .entries
+                .iter()
+                .copied()
+                .any(|entry| entry_signal_short(entry, i, candles, None, None, None));
             (long_fired, short_fired, false)
         }
     }

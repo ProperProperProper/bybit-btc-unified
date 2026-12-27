@@ -776,11 +776,21 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                         {
                             continue;
                         }
+                        let long_allocation = val
+                            .get("long_allocation")
+                            .and_then(|v| v.as_f64())
+                            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+                            .unwrap_or_else(|| long_p.allocation.unwrap_or(0.95));
+                        let short_allocation = val
+                            .get("short_allocation")
+                            .and_then(|v| v.as_f64())
+                            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+                            .unwrap_or_else(|| short_p.allocation.unwrap_or(0.95));
                         let combined_params = tr_engine::alternative_grid::CombinedLongShortParams {
                             long: long_p.clone(),
                             short: short_p.clone(),
-                            long_allocation: long_p.allocation.unwrap_or(0.95),
-                            short_allocation: short_p.allocation.unwrap_or(0.95),
+                            long_allocation,
+                            short_allocation,
                         };
                         if let Ok(res) = tr_engine::alternative_grid::run_combined_long_short_replay_range(
                             "BTCUSDT",
@@ -808,11 +818,11 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                 );
                 if let Some(ref rsb) = playbook.regime_switched_backtest {
                     eprintln!(
-                        "[jepa-playbook] evaluated={} library_candidates | regime_switched trades={} win_rate={:.1}% net_pnl={:.2}%",
+                        "[jepa-playbook] evaluated={} library_candidates | regime_switched trades={} win_rate={:.1}% return={:.2}%",
                         library_candidates.len(),
                         rsb.trade_count,
                         rsb.win_rate,
-                        rsb.net_pnl
+                        rsb.total_return_pct
                     );
                 }
                 let runtime_playbook_path =

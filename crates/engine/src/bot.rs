@@ -965,7 +965,7 @@ impl PaperTradingBot {
                                         .and_then(serde_json::from_value::<AlternativeGridParams>),
                                 ) {
                                     long_p.direction = TradeDirection::Combined;
-                                    short_p.direction = TradeDirection::Short;
+                                    short_p.direction = TradeDirection::Combined;
                                     if long_p.validate_for_promotion().is_ok()
                                         && short_p.validate_for_promotion().is_ok()
                                     {
@@ -2491,9 +2491,6 @@ impl PaperTradingBot {
                 None => accumulated,
             };
             let active_tf = strategy_timeframe(self.active_interval);
-            if active_tf == tr_core::Timeframe::M5 {
-                let _ = cache.store_bybit_btc_5m(five_minute_slice);
-            }
             let _ = cache.store(sym, active_tf, five_minute_slice);
             self.last_saved_5m_sig.insert(sym.to_string(), sig);
         }
@@ -2884,10 +2881,12 @@ impl PaperTradingBot {
         let path = runtime_dir(&self.config_root).join(RESEARCH_CACHE_FILENAME);
         let mut cache = tr_data::BarCache::open(path)?;
         cache.store_bybit_btc_5m(&bars)?;
+        let m30_persisted = cache.load(tr_data::BYBIT_SYMBOL, tr_core::Timeframe::M30, 100_000)?;
+        cache.freeze_24h_snapshot(&m30_persisted, now)?;
         let active_tf = strategy_timeframe(self.active_interval);
-        let persisted = cache.load(tr_data::BYBIT_SYMBOL, active_tf, 100_000)?;
-        let derived = persisted.clone();
-        cache.freeze_24h_snapshot(&derived, now)?;
+        let persisted = cache
+            .load(tr_data::BYBIT_SYMBOL, active_tf, 100_000)
+            .unwrap_or_else(|_| m30_persisted.clone());
         self.candle_history
             .insert(tr_data::BYBIT_SYMBOL.to_string(), persisted);
         self.research_snapshot_refresh_ts = Some(now);
