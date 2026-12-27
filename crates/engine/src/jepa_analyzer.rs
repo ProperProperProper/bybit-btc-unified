@@ -85,6 +85,15 @@ pub struct LearnedImprovement {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JepaMissedOpportunity {
+    pub regime: String,
+    pub direction: String,
+    pub uncovered_episodes: usize,
+    pub missed_move_pct: f64,
+    pub bar_share_pct: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JepaAnalysisReport {
     pub run_id: String,
     pub winning_candidate_id: String,
@@ -93,6 +102,8 @@ pub struct JepaAnalysisReport {
     pub max_prediction_error: f64,
     pub regime_counts: HashMap<String, usize>,
     pub regime_performance: Vec<RegimePerformance>,
+    #[serde(default)]
+    pub missed_opportunities: Vec<JepaMissedOpportunity>,
     pub learned_improvement: Option<LearnedImprovement>,
     pub summary: String,
 }
@@ -430,18 +441,100 @@ pub fn analyze_winner_with_jepa(
         }
     });
 
+    // Detect missed directional opportunities: sustained (>= 6 bar) Trending Up / Trending Down
+    // episodes where the winning strategy took 0 trades.
+    let mut missed_opportunities = Vec::new();
+    let trade_entry_ts: Vec<i64> = winner
+        .result
+        .trades
+        .iter()
+        .filter_map(|t| t.entry_time.parse::<i64>().ok())
+        .collect();
+    for (target_regime, dir_label) in [
+        (JepaRegime::TrendingUp, "long"),
+        (JepaRegime::TrendingDown, "short"),
+    ] {
+        let mut uncovered_episodes = 0usize;
+        let mut missed_move_pct = 0.0f64;
+        let mut i = 0usize;
+        while i < tags.len() {
+            if tags[i].regime != target_regime {
+                i += 1;
+                continue;
+            }
+            let start = i;
+            while i < tags.len() && tags[i].regime == target_regime {
+                i += 1;
+            }
+            let end = i - 1;
+            let len = i - start;
+            if len >= 6 {
+                let start_ts = tags[start].ts;
+                let end_ts = tags[end].ts;
+                let had_trade = trade_entry_ts
+                    .iter()
+                    .any(|&ts| ts >= start_ts && ts <= end_ts);
+                if !had_trade {
+                    uncovered_episodes += 1;
+                    let c0 = candles[start].close;
+                    let c1 = candles[end].close;
+                    if c0 > 0.0 && c1 > 0.0 {
+                        let move_pct = if target_regime == JepaRegime::TrendingUp {
+                            ((c1 - c0) / c0 * 100.0).max(0.0)
+                        } else {
+                            ((c0 - c1) / c0 * 100.0).max(0.0)
+                        };
+                        missed_move_pct += move_pct;
+                    }
+                }
+            }
+        }
+        if uncovered_episodes > 0 {
+            let count = *regime_counts.get(target_regime.label()).unwrap_or(&0);
+            let bar_share_pct = if tags.is_empty() {
+                0.0
+            } else {
+                (count as f64 / tags.len() as f64) * 100.0
+            };
+            missed_opportunities.push(JepaMissedOpportunity {
+                regime: target_regime.label().to_string(),
+                direction: dir_label.to_string(),
+                uncovered_episodes,
+                missed_move_pct,
+                bar_share_pct,
+            });
+        }
+    }
+
+    let missed_note = if missed_opportunities.is_empty() {
+        String::new()
+    } else {
+        let parts: Vec<String> = missed_opportunities
+            .iter()
+            .map(|m| {
+                format!(
+                    "{} ({} uncovered episodes, {:.1}% missed move)",
+                    m.regime, m.uncovered_episodes, m.missed_move_pct
+                )
+            })
+            .collect();
+        format!(" Missed opportunities: {}.", parts.join("; "))
+    };
+
     let summary = match &learned_improvement {
         Some(imp) => format!(
-            "JEPA tagged {} bars (mean err {:.2}). Learned adjustment for {}: tighten stop to {:.2}%.",
+            "JEPA tagged {} bars (mean err {:.2}). Learned adjustment for {}: tighten stop to {:.2}%.{}",
             tags.len(),
             mean_prediction_error,
             imp.target_regime,
-            imp.suggested_stop_loss_pct * 100.0
+            imp.suggested_stop_loss_pct * 100.0,
+            missed_note
         ),
         None => format!(
-            "JEPA tagged {} bars (mean err {:.2}). No net-losing regime detected.",
+            "JEPA tagged {} bars (mean err {:.2}). No net-losing regime detected.{}",
             tags.len(),
-            mean_prediction_error
+            mean_prediction_error,
+            missed_note
         ),
     };
 
@@ -453,6 +546,7 @@ pub fn analyze_winner_with_jepa(
         max_prediction_error: max_err,
         regime_counts,
         regime_performance,
+        missed_opportunities,
         learned_improvement,
         summary,
     }

@@ -520,12 +520,16 @@ fn optimize_combined_long_short(
     let merge_distinct_entries =
         |ranked: &[(&StagedCandidateReport, f64)], max_entries: usize| -> AlternativeGridParams {
             let mut merged = ranked[0].0.params.clone();
-            let mut seen_discriminants = std::collections::HashSet::new();
+            let mut seen_entry_disc = std::collections::HashSet::new();
             for e in &merged.entries {
-                seen_discriminants.insert(std::mem::discriminant(e));
+                seen_entry_disc.insert(std::mem::discriminant(e));
+            }
+            let mut seen_exit_disc = std::collections::HashSet::new();
+            for ex in &merged.exits {
+                seen_exit_disc.insert(std::mem::discriminant(ex));
             }
             for (cand, _) in ranked.iter().skip(1) {
-                if merged.entries.len() >= max_entries {
+                if merged.entries.len() >= max_entries && merged.exits.len() >= 2 {
                     break;
                 }
                 if cand.result.total_return_pct <= 0.0 || cand.result.contains_liquidation() {
@@ -535,8 +539,16 @@ fn optimize_combined_long_short(
                     if merged.entries.len() >= max_entries {
                         break;
                     }
-                    if seen_discriminants.insert(std::mem::discriminant(e)) {
+                    if seen_entry_disc.insert(std::mem::discriminant(e)) {
                         merged.entries.push(*e);
+                    }
+                }
+                for ex in &cand.params.exits {
+                    if merged.exits.len() >= 2 {
+                        break;
+                    }
+                    if seen_exit_disc.insert(std::mem::discriminant(ex)) {
+                        merged.exits.push(*ex);
                     }
                 }
             }
@@ -559,6 +571,44 @@ fn optimize_combined_long_short(
     let jepa_tags = crate::jepa_analyzer::tag_candles_jepa(window);
     let ts_to_regime: std::collections::HashMap<i64, crate::jepa_analyzer::JepaRegime> =
         jepa_tags.iter().map(|t| (t.ts, t.regime)).collect();
+    // Pre-identify sustained (>= 6 bar) Trending Up and Trending Down episodes for missed-opportunity scoring
+    let mut trend_episodes: Vec<(i64, i64)> = Vec::new();
+    {
+        let mut idx = 0usize;
+        while idx < jepa_tags.len() {
+            let reg = jepa_tags[idx].regime;
+            if reg == crate::jepa_analyzer::JepaRegime::TrendingUp
+                || reg == crate::jepa_analyzer::JepaRegime::TrendingDown
+            {
+                let start = idx;
+                while idx < jepa_tags.len() && jepa_tags[idx].regime == reg {
+                    idx += 1;
+                }
+                if idx - start >= 6 {
+                    trend_episodes.push((jepa_tags[start].ts, jepa_tags[idx - 1].ts));
+                }
+            } else {
+                idx += 1;
+            }
+        }
+    }
+    let opportunity_capture_mult = |res: &BacktestResult| -> f64 {
+        if trend_episodes.is_empty() {
+            return 1.0;
+        }
+        let captured = trend_episodes
+            .iter()
+            .filter(|&&(s_ts, e_ts)| {
+                res.trades.iter().any(|t| {
+                    t.net_pnl > 0.0
+                        && t.entry_time
+                            .parse::<i64>()
+                            .is_ok_and(|et| et >= s_ts && et <= e_ts)
+                })
+            })
+            .count();
+        1.0 + 0.25 * (captured as f64 / trend_episodes.len() as f64)
+    };
     let count_profitable_regimes = |res: &BacktestResult| -> usize {
         let mut pnl_by_regime: std::collections::HashMap<crate::jepa_analyzer::JepaRegime, f64> =
             std::collections::HashMap::new();
@@ -642,7 +692,9 @@ fn optimize_combined_long_short(
                     risk_adjusted_score(&result)
                 };
                 let blended_score = 0.45 * risk_adjusted_score(&result) + 0.55 * oos_score;
-                let score = blended_score * coverage_multiplier * trade_activity_mult;
+                let opp_mult = opportunity_capture_mult(&result);
+                let score =
+                    blended_score * coverage_multiplier * trade_activity_mult * opp_mult;
                 let is_better = best.as_ref().is_none_or(
                     |(best_eligible, best_both, best_score, _, _, _, _, _)| {
                         (eligible && !*best_eligible)
