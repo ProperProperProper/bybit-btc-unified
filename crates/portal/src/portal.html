@@ -1354,8 +1354,17 @@ function renderCandleChart(prefix, payload) {
         const exitColor = win ? '#4ade80' : '#ef4444';
         const reason = String(tr.reason || '').toUpperCase();
         const tag = reason.includes('TAKE_PROFIT') ? 'TP' : (reason.includes('STOP') ? 'SL' : 'EXIT');
+        const rawRet = Number(tr.return_pct);
+        const retPct = Number.isFinite(rawRet)
+          ? rawRet
+          : (isFinite(tr.entry_price) && tr.entry_price > 0
+              ? ((isShort ? (tr.entry_price - tr.exit_price) : (tr.exit_price - tr.entry_price)) / tr.entry_price) * 100
+              : null);
+        const pnlLabel = retPct !== null && Number.isFinite(retPct)
+          ? `${tag} ${retPct >= 0 ? '+' : ''}${retPct.toFixed(2)}%`
+          : tag;
         // Exit arrow points opposite to entry side so it stays visually distinct
-        drawArrow(xx, isShort ? xy + 2 : xy - 2, isShort, exitColor, tag);
+        drawArrow(xx, isShort ? xy + 2 : xy - 2, isShort, exitColor, pnlLabel);
       }
     }
   }
