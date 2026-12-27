@@ -769,13 +769,15 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                         ) else {
                             continue;
                         };
-                        long_p.direction = tr_engine::TradeDirection::Long;
-                        short_p.direction = tr_engine::TradeDirection::Short;
+                        long_p.direction = tr_engine::TradeDirection::Combined;
+                        short_p.direction = tr_engine::TradeDirection::Combined;
                         if long_p.validate_for_promotion().is_err()
                             || short_p.validate_for_promotion().is_err()
                         {
                             continue;
                         }
+                        long_p.direction = tr_engine::TradeDirection::Long;
+                        short_p.direction = tr_engine::TradeDirection::Short;
                         let long_allocation = val
                             .get("long_allocation")
                             .and_then(|v| v.as_f64())

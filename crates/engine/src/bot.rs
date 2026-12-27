@@ -1031,7 +1031,7 @@ impl PaperTradingBot {
             return;
         };
         long_p.direction = TradeDirection::Combined;
-        short_p.direction = TradeDirection::Short;
+        short_p.direction = TradeDirection::Combined;
         if long_p.validate_for_promotion().is_err() || short_p.validate_for_promotion().is_err() {
             return;
         }
