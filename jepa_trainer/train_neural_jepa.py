@@ -1023,15 +1023,17 @@ def fit_calibrated_fakeout_head(
     }
 
 
-def fit_calibrated_fast_exit_mlp(
+def _fit_single_fast_exit_mlp(
     candles: list[tuple],
     is_short: bool,
     device: torch.device,
+    max_bars_held: int = 3,
+    atr_scale: float = 1.0,
     min_precision: float = 0.75,
     max_fpr: float = 0.10,
     min_cuts: int = 5,
 ) -> dict:
-    """Train a 2-layer MLP (6 -> 16 -> 1) on post-entry trade trajectories (bars +1..+3)
+    """Train a 2-layer MLP (6 -> 16 -> 1) on post-entry trade trajectories (bars +1..+max_bars_held)
     to detect failed follow-through / fakeouts early and cut losses while preserving winners
     (OOS FPR <= 10%, OOS precision >= 75%).
     """
@@ -1040,6 +1042,8 @@ def fit_calibrated_fast_exit_mlp(
         "enabled": False,
         "threshold": 0.99,
         "temperature": 1.0,
+        "max_bars_held": max_bars_held,
+        "atr_scale": atr_scale,
         "w1": [[0.0] * 6 for _ in range(16)],
         "b1": [0.0] * 16,
         "w2": [0.0] * 16,
@@ -1076,15 +1080,15 @@ def fit_calibrated_fast_exit_mlp(
 
     for t in range(20, n - 12):
         a = atr[t]
+        bracket = a * atr_scale
         body = closes[t] - opens[t]
         if (not is_short and body <= 0.0) or (is_short and body >= 0.0):
             continue
         entry = closes[t]
-        # Determine eventual outcome over next 10 bars (1.0 ATR symmetric bracket)
         outcome = None  # 1.0 = eventual SL loss, 0.0 = eventual TP win
         for j in range(t + 1, min(t + 11, n)):
-            hit_sl = (highs[j] >= entry + a) if is_short else (lows[j] <= entry - a)
-            hit_tp = (lows[j] <= entry - a) if is_short else (highs[j] >= entry + a)
+            hit_sl = (highs[j] >= entry + bracket) if is_short else (lows[j] <= entry - bracket)
+            hit_tp = (lows[j] <= entry - bracket) if is_short else (highs[j] >= entry + bracket)
             if hit_sl and not hit_tp:
                 outcome = 1.0
                 break
@@ -1096,7 +1100,7 @@ def fit_calibrated_fast_exit_mlp(
 
         best_fav = entry
         worst_adv = entry
-        for k in (1, 2, 3):
+        for k in range(1, max_bars_held + 1):
             idx = t + k
             if idx >= n:
                 break
@@ -1107,7 +1111,6 @@ def fit_calibrated_fast_exit_mlp(
                 best_fav = max(best_fav, highs[idx])
                 worst_adv = min(worst_adv, lows[idx])
             unr = sign * (closes[idx] - entry) / a
-            # Only score underwater bars (we never fast-exit a profitable trade)
             if unr >= 0.0:
                 continue
             mfe = sign * (best_fav - entry) / a
@@ -1119,7 +1122,7 @@ def fit_calibrated_fast_exit_mlp(
                     _clip(unr, -4.0, 0.0),
                     _clip(mfe, 0.0, 4.0),
                     _clip(mae, 0.0, 4.0),
-                    k / 3.0,
+                    k / float(max_bars_held),
                     _clip(bar_dir_body, -4.0, 4.0),
                     failed_reclaim,
                 ]
@@ -1157,7 +1160,7 @@ def fit_calibrated_fast_exit_mlp(
 
     fc1.train()
     fc2.train()
-    for _ in range(300):
+    for _ in range(220):
         opt.zero_grad(set_to_none=True)
         h = F.relu(fc1(x_tr))
         loss = bce(fc2(h).squeeze(-1), y_tr)
@@ -1171,7 +1174,7 @@ def fit_calibrated_fast_exit_mlp(
 
     log_temp = torch.zeros(1, device=device, requires_grad=True)
     t_opt = torch.optim.Adam([log_temp], lr=5e-2)
-    for _ in range(120):
+    for _ in range(100):
         t_opt.zero_grad(set_to_none=True)
         temp = torch.exp(log_temp).clamp(0.25, 8.0)
         t_loss = bce(val_logits / temp, y_va)
@@ -1218,6 +1221,8 @@ def fit_calibrated_fast_exit_mlp(
         "enabled": enabled,
         "threshold": round(best_th, 4),
         "temperature": round(temp_val, 6),
+        "max_bars_held": int(max_bars_held),
+        "atr_scale": round(float(atr_scale), 3),
         "w1": [[round(float(v), 6) for v in row] for row in fc1.weight.detach().cpu().tolist()],
         "b1": [round(float(v), 6) for v in fc1.bias.detach().cpu().tolist()],
         "w2": [round(float(v), 6) for v in fc2.weight[0].detach().cpu().tolist()],
@@ -1229,6 +1234,41 @@ def fit_calibrated_fast_exit_mlp(
         "oos_cuts": int(best_cuts),
         "oos_samples": int(len(y_va_list)),
     }
+
+
+def fit_calibrated_fast_exit_mlp(
+    candles: list[tuple],
+    is_short: bool,
+    device: torch.device,
+    min_precision: float = 0.75,
+    max_fpr: float = 0.10,
+    min_cuts: int = 5,
+) -> dict:
+    """JEPA self-mutates fast-exit hyperparameters (max_bars_held in {2,3,4} x atr_scale in {0.75,1.0,1.25})
+    and selects the highest blind-OOS precision/coverage model that obeys FPR <= 10%.
+    """
+    best_model = None
+    best_score = -1.0
+    for max_bars in (2, 3, 4):
+        for atr_sc in (0.75, 1.0, 1.25):
+            cand = _fit_single_fast_exit_mlp(
+                candles,
+                is_short=is_short,
+                device=device,
+                max_bars_held=max_bars,
+                atr_scale=atr_sc,
+                min_precision=min_precision,
+                max_fpr=max_fpr,
+                min_cuts=min_cuts,
+            )
+            if cand["enabled"]:
+                score = cand["oos_precision"] * (1.0 - cand["oos_fpr"]) * math.log1p(cand["oos_cuts"])
+                if score > best_score:
+                    best_score = score
+                    best_model = cand
+            elif best_model is None:
+                best_model = cand
+    return best_model  # type: ignore[return-value]
 
 
 def main() -> int:

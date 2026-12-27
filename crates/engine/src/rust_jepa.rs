@@ -57,6 +57,10 @@ fn default_temp() -> f64 {
     1.0
 }
 
+fn default_max_bars_held() -> usize {
+    3
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct TimeframeFakeoutModels {
     #[serde(default)]
@@ -73,6 +77,8 @@ pub struct FastExitMlpModel {
     pub threshold: f64,
     #[serde(default = "default_temp")]
     pub temperature: f64,
+    #[serde(default = "default_max_bars_held")]
+    pub max_bars_held: usize,
     #[serde(default)]
     pub w1: Vec<Vec<f64>>,
     #[serde(default)]
@@ -183,7 +189,7 @@ pub fn evaluate_calibrated_fast_exit(
     atr: f64,
     bars_held: usize,
 ) -> (f64, bool) {
-    if bars_held == 0 || bars_held > 3 || !atr.is_finite() || atr <= 1e-9 || !entry_price.is_finite() {
+    if bars_held == 0 || bars_held > 6 || !atr.is_finite() || atr <= 1e-9 || !entry_price.is_finite() {
         return (0.0, false);
     }
     let sign = if is_short { -1.0 } else { 1.0 };
@@ -201,7 +207,8 @@ pub fn evaluate_calibrated_fast_exit(
         return (0.0, false);
     };
     let m = if is_short { &tf_fe.short } else { &tf_fe.long };
-    if !m.enabled || m.w1.len() != 16 || m.b1.len() != 16 || m.w2.len() != 16 || m.mean.len() != 6 || m.std.len() != 6 {
+    let max_bars = m.max_bars_held.clamp(1, 6);
+    if !m.enabled || bars_held > max_bars || m.w1.len() != 16 || m.b1.len() != 16 || m.w2.len() != 16 || m.mean.len() != 6 || m.std.len() != 6 {
         return (0.0, false);
     }
     let mfe = sign * (best_fav_price - entry_price) / atr;
@@ -212,7 +219,7 @@ pub fn evaluate_calibrated_fast_exit(
         unr.clamp(-4.0, 0.0),
         mfe.clamp(0.0, 4.0),
         mae.clamp(0.0, 4.0),
-        (bars_held as f64) / 3.0,
+        (bars_held as f64) / (max_bars as f64),
         bar_dir_body.clamp(-4.0, 4.0),
         failed_reclaim,
     ];

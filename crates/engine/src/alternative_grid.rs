@@ -1967,7 +1967,7 @@ fn run_replay_core(
                         stop: false,
                     }
                 });
-            } else if pending.is_none() && profit_pct < 0.0 && (1..=3).contains(&open.hold_bars) {
+            } else if pending.is_none() && profit_pct < 0.0 && (1..=6).contains(&open.hold_bars) {
                 let bar_atr = trailing_atrs
                     .as_ref()
                     .and_then(|v| v.get(i).copied())

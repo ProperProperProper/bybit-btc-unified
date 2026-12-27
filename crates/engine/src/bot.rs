@@ -4136,7 +4136,7 @@ impl PaperTradingBot {
                     } else {
                         0
                     };
-                    if (1..=3).contains(&bars_held) {
+                    if (1..=6).contains(&bars_held) {
                         let start = trend_bars.len().saturating_sub(14);
                         let bar_atr = (trend_bars[start..]
                             .iter()
