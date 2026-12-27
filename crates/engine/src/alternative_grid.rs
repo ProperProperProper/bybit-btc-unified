@@ -1511,6 +1511,7 @@ fn run_replay_core(
     let mut funding_index = 0usize;
     let mut funding_pnl = 0.0;
     let mut opportunity_count = 0usize;
+    let fakeout_vetoes = crate::rust_jepa::evaluate_calibrated_fakeout_series(candles, interval);
 
     for i in 0..score_end {
         while funding_index < funding_events.len()
@@ -1968,10 +1969,17 @@ fn run_replay_core(
                 });
             }
         } else if pending.is_none() && i >= score_start && i + 1 < score_end {
-            let long_spacing = long_ctx
-                .and_then(|ctx| ctx.check_entry(i, candles, &mut opportunity_count));
-            let short_spacing = short_ctx
-                .and_then(|ctx| ctx.check_entry(i, candles, &mut opportunity_count));
+            let (veto_long, veto_short) = fakeout_vetoes.get(i).copied().unwrap_or((false, false));
+            let long_spacing = if veto_long {
+                None
+            } else {
+                long_ctx.and_then(|ctx| ctx.check_entry(i, candles, &mut opportunity_count))
+            };
+            let short_spacing = if veto_short {
+                None
+            } else {
+                short_ctx.and_then(|ctx| ctx.check_entry(i, candles, &mut opportunity_count))
+            };
             match (long_spacing, short_spacing) {
                 (Some(spacing), None) => {
                     pending_direction = Some(TradeDirection::Long);

@@ -714,10 +714,48 @@ def _clip(v: float, lo: float, hi: float) -> float:
     return lo if v < lo else (hi if v > hi else v)
 
 
+def load_real_trade_feedback(runtime_dir: Path) -> list[dict]:
+    """Load real closed Paper/Live trades so JEPA learns directly from actual stops and winners."""
+    trades: list[dict] = []
+    for name in ("paper_state.json", "live_state.json"):
+        p = runtime_dir / name
+        if not p.exists():
+            continue
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            hist = data.get("trade_history") or []
+            if isinstance(hist, list):
+                trades.extend(t for t in hist if isinstance(t, dict))
+        except Exception:
+            continue
+    return trades
+
+
+def _parse_trade_ts(raw: object) -> int | None:
+    if raw is None:
+        return None
+    if isinstance(raw, (int, float)):
+        v = int(raw)
+        return v // 1000 if v > 10**12 else v
+    s = str(raw).strip()
+    if not s:
+        return None
+    if s.isdigit():
+        v = int(s)
+        return v // 1000 if v > 10**12 else v
+    try:
+        from datetime import datetime
+        dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
+        return int(dt.timestamp())
+    except Exception:
+        return None
+
+
 def compute_fakeout_features_and_labels(
     candles: list[dict],
     horizon: int = 6,
     atr_mult: float = 0.85,
+    real_trades: list[dict] | None = None,
 ) -> tuple[list[list[float]], list[float], list[float], list[bool], list[bool]]:
     """Build causal 10-dim bar-state features + outcome-based fakeout labels (pure Python/PyTorch).
 
@@ -799,6 +837,45 @@ def compute_fakeout_features_and_labels(
                 favorable = (closes[i] - fut_low) >= atr_mult * a
                 if adverse and not favorable:
                     y_short[i] = 1.0
+
+    # Overlay real Paper/Live closed trade outcomes onto matching historical bars
+    if real_trades:
+        bar_ts = [int(c[0]) for c in candles]
+        step_sec = max(bar_ts[1] - bar_ts[0], 60) if len(bar_ts) >= 2 else 300
+        for tr in real_trades:
+            entry_ts = _parse_trade_ts(tr.get("entry_time"))
+            if entry_ts is None:
+                continue
+            # Find nearest bar within 1 bar interval
+            best_idx = -1
+            best_dist = step_sec + 1
+            for idx_b in range(20, n):
+                d_sec = abs(bar_ts[idx_b] - entry_ts)
+                if d_sec < best_dist:
+                    best_dist = d_sec
+                    best_idx = idx_b
+            if best_idx < 20:
+                continue
+            direction = str(
+                (tr.get("strategy_snapshot") or {})
+                .get("params", {})
+                .get("direction", "long")
+            ).lower()
+            net_pnl = float(tr.get("net_pnl") or 0.0)
+            reason = str(tr.get("reason") or "").upper()
+            is_stop_loss = net_pnl < 0.0 and "STOP" in reason
+            if direction == "short":
+                mask_short[best_idx] = True
+                if is_stop_loss:
+                    y_short[best_idx] = 1.0
+                elif net_pnl > 0.0:
+                    y_short[best_idx] = 0.0
+            else:
+                mask_long[best_idx] = True
+                if is_stop_loss:
+                    y_long[best_idx] = 1.0
+                elif net_pnl > 0.0:
+                    y_long[best_idx] = 0.0
 
     return feats, y_long, y_short, mask_long, mask_short
 
@@ -1290,11 +1367,13 @@ def main() -> int:
                 primary_out = tf_entry
 
     # Train precision-first calibrated fakeout heads per timeframe (LONG & SHORT)
+    # incorporating real closed Paper/Live trade outcomes for closed-loop learning.
+    real_trades = load_real_trade_feedback(args.out_dir)
     fakeout_models: dict[str, dict] = {}
     for tf in TIMEFRAMES:
         candles = tf_candles.get(tf) or []
         feats, y_long, y_short, mask_long, mask_short = compute_fakeout_features_and_labels(
-            candles
+            candles, real_trades=real_trades
         )
         long_head = fit_calibrated_fakeout_head(feats, y_long, mask_long, device)
         short_head = fit_calibrated_fakeout_head(feats, y_short, mask_short, device)

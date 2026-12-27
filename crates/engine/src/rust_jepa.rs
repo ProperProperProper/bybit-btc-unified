@@ -226,6 +226,93 @@ pub fn evaluate_calibrated_fakeout(bars: &[Bar], interval_minutes: usize) -> Fak
     }
 }
 
+/// Fast O(N) causal batch evaluation of calibrated JEPA fakeout vetoes for
+/// backtest replay parity. Returns an empty Vec if neither LONG nor SHORT
+/// fakeout head is enabled for `interval_minutes` (zero overhead when abstaining).
+pub fn evaluate_calibrated_fakeout_series(
+    bars: &[Bar],
+    interval_minutes: usize,
+) -> Vec<(bool, bool)> {
+    let n = bars.len();
+    if n < 21 {
+        return Vec::new();
+    }
+    let tf_key = match interval_minutes {
+        0..=7 => "5m",
+        8..=22 => "15m",
+        _ => "30m",
+    };
+    let models = load_cached_fakeout_models();
+    let Some(tf_models) = models.get(tf_key) else {
+        return Vec::new();
+    };
+    if !tf_models.long.enabled && !tf_models.short.enabled {
+        return Vec::new();
+    }
+
+    let mut tr = vec![0.0_f64; n];
+    tr[0] = (bars[0].high - bars[0].low).max(1e-9);
+    for i in 1..n {
+        tr[i] = (bars[i].high - bars[i].low)
+            .max((bars[i].high - bars[i - 1].close).abs())
+            .max((bars[i].low - bars[i - 1].close).abs())
+            .max(1e-9);
+    }
+    let mut atr = vec![0.0_f64; n];
+    for i in 0..n {
+        let start = i.saturating_sub(13);
+        let sum: f64 = tr[start..=i].iter().sum();
+        atr[i] = (sum / (i - start + 1) as f64).max(1e-9);
+    }
+
+    let mut out = vec![(false, false); n];
+    for i in 20..n {
+        let b = &bars[i];
+        let a = atr[i];
+        let rng = (b.high - b.low).max(1e-9);
+        let body = b.close - b.open;
+        let upper_wick = (b.high - b.open.max(b.close)).max(0.0);
+        let lower_wick = (b.open.min(b.close) - b.low).max(0.0);
+        let avg_vol = (bars[i - 20..i].iter().map(|x| x.volume).sum::<f64>() / 20.0).max(1e-9);
+        let h20 = bars[i - 20..=i]
+            .iter()
+            .map(|x| x.high)
+            .fold(f64::NEG_INFINITY, f64::max);
+        let l20 = bars[i - 20..=i]
+            .iter()
+            .map(|x| x.low)
+            .fold(f64::INFINITY, f64::min);
+        let pos20 = (b.close - l20) / (h20 - l20).max(1e-9) - 0.5;
+        let mom3 = (b.close - bars[i - 3].close) / a;
+        let net10 = (b.close - bars[i - 10].close).abs();
+        let mut path10 = 0.0_f64;
+        for k in (i - 9)..=i {
+            path10 += (bars[k].close - bars[k - 1].close).abs();
+        }
+        let eff10 = net10 / path10.max(1e-9);
+        let avg_atr = (atr[i - 20..i].iter().sum::<f64>() / 20.0).max(1e-9);
+        let vol_ratio = a / avg_atr - 1.0;
+
+        let x = [
+            (body / a).clamp(-6.0, 6.0),
+            (upper_wick / rng).clamp(0.0, 1.0),
+            (lower_wick / rng).clamp(0.0, 1.0),
+            (body.abs() / rng).clamp(0.0, 1.0),
+            (b.volume.max(0.0) / avg_vol).ln_1p().clamp(0.0, 5.0),
+            (rng / a).clamp(0.0, 8.0),
+            pos20.clamp(-0.5, 0.5),
+            mom3.clamp(-8.0, 8.0),
+            eff10.clamp(0.0, 1.0),
+            vol_ratio.clamp(-2.0, 4.0),
+        ];
+
+        let (_, veto_long) = score_fakeout_direction(&tf_models.long, &x);
+        let (_, veto_short) = score_fakeout_direction(&tf_models.short, &x);
+        out[i] = (veto_long, veto_short);
+    }
+    out
+}
+
 /// Configuration for the pure-Rust Path-Signature Distributional JEPA model.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct RustJepaConfig {
