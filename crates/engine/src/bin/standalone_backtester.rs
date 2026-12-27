@@ -535,6 +535,8 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                     }
                 };
                 let mut research_cfg = StagedResearchConfig::default();
+                research_cfg.candidates_per_stage = 2_500;
+                research_cfg.finalists_per_stage = 24;
                 research_cfg.seed = (chrono::Utc::now().timestamp() as u64)
                     ^ ((interval_minutes as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
                 match run_staged_research_with_seed_winner_progress_in_dir_for_interval(
