@@ -4121,6 +4121,57 @@ impl PaperTradingBot {
                 let strategy_exit = alternative_signal
                     .as_ref()
                     .is_some_and(|sig| sig.exit_signal);
+                let mut effective_risk_reason = risk_reason;
+                if effective_risk_reason.is_none()
+                    && let Some(last_bar) = trend_bars.last()
+                {
+                    let entry_ts = chrono::DateTime::parse_from_rfc3339(&pos.entry_time)
+                        .map(|dt| dt.timestamp())
+                        .ok()
+                        .or_else(|| pos.entry_time.parse::<i64>().ok())
+                        .unwrap_or(0);
+                    let interval_sec = (self.active_interval.max(1) as i64) * 60;
+                    let bars_held = if entry_ts > 0 && last_bar.ts >= entry_ts {
+                        (((last_bar.ts - entry_ts) / interval_sec) + 1) as usize
+                    } else {
+                        0
+                    };
+                    if (1..=3).contains(&bars_held) {
+                        let start = trend_bars.len().saturating_sub(14);
+                        let bar_atr = (trend_bars[start..]
+                            .iter()
+                            .map(|b| (b.high - b.low).max(1e-9))
+                            .sum::<f64>()
+                            / (trend_bars.len() - start).max(1) as f64)
+                            .max(1e-9);
+                        let worst_adv = if position_is_short {
+                            last_bar.high.max(current_price).max(pos.entry_price)
+                        } else {
+                            last_bar.low.min(current_price).min(pos.entry_price)
+                        };
+                        let (cut_prob, should_cut) =
+                            crate::rust_jepa::evaluate_calibrated_fast_exit(
+                                self.active_interval,
+                                position_is_short,
+                                pos.entry_price,
+                                last_bar.open,
+                                current_price,
+                                pos.peak_price,
+                                worst_adv,
+                                bar_atr,
+                                bars_held,
+                            );
+                        if should_cut {
+                            tracing::warn!(
+                                symbol = %sym,
+                                bars_held,
+                                cut_prob,
+                                "JEPA_FAKEOUT_FAST_EXIT: cutting underwater position early on failed follow-through"
+                            );
+                            effective_risk_reason = Some("JEPA_FAKEOUT_FAST_EXIT");
+                        }
+                    }
+                }
                 let action = adaptive_exit_decision(AdaptiveExitInput {
                     entry_price: pos.entry_price,
                     current_price,
@@ -4131,7 +4182,7 @@ impl PaperTradingBot {
                     equal_dollar_sizing,
                     bar_time: decision_bar_time,
                     last_exit_bar_time: pos.last_exit_bar_time,
-                    risk_reason,
+                    risk_reason: effective_risk_reason,
                     strategy_exit,
                     reversal: false,
                 });

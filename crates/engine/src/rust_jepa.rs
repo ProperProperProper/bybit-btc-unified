@@ -65,10 +65,50 @@ pub struct TimeframeFakeoutModels {
     pub short: FakeoutDirectionModel,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FastExitMlpModel {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub threshold: f64,
+    #[serde(default = "default_temp")]
+    pub temperature: f64,
+    #[serde(default)]
+    pub w1: Vec<Vec<f64>>,
+    #[serde(default)]
+    pub b1: Vec<f64>,
+    #[serde(default)]
+    pub w2: Vec<f64>,
+    #[serde(default)]
+    pub b2: f64,
+    #[serde(default)]
+    pub mean: Vec<f64>,
+    #[serde(default)]
+    pub std: Vec<f64>,
+    #[serde(default)]
+    pub oos_precision: f64,
+    #[serde(default)]
+    pub oos_fpr: f64,
+    #[serde(default)]
+    pub oos_cuts: usize,
+    #[serde(default)]
+    pub oos_samples: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TimeframeFastExitModels {
+    #[serde(default)]
+    pub long: FastExitMlpModel,
+    #[serde(default)]
+    pub short: FastExitMlpModel,
+}
+
 #[derive(Debug, Clone, Deserialize, Default)]
 struct CapabilityFakeoutFile {
     #[serde(default)]
     fakeout_models: HashMap<String, TimeframeFakeoutModels>,
+    #[serde(default)]
+    fast_exit_models: HashMap<String, TimeframeFastExitModels>,
 }
 
 /// Per-bar calibrated JEPA fakeout assessment (abstains by default).
@@ -84,17 +124,21 @@ struct CachedFakeoutModels {
     path: Option<PathBuf>,
     mtime: Option<SystemTime>,
     models: HashMap<String, TimeframeFakeoutModels>,
+    fast_exit: HashMap<String, TimeframeFastExitModels>,
 }
 
 static FAKEOUT_CACHE: OnceLock<Mutex<CachedFakeoutModels>> = OnceLock::new();
 
-fn load_cached_fakeout_models() -> HashMap<String, TimeframeFakeoutModels> {
+fn load_cached_capability_models() -> (
+    HashMap<String, TimeframeFakeoutModels>,
+    HashMap<String, TimeframeFastExitModels>,
+) {
     let candidates = [
         tr_data::runtime_dir().join("neural_jepa_capability.json"),
         PathBuf::from("config/neural_jepa_capability.json"),
     ];
     let Some(path) = candidates.into_iter().find(|p| p.exists()) else {
-        return HashMap::new();
+        return (HashMap::new(), HashMap::new());
     };
     let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     let cache = FAKEOUT_CACHE.get_or_init(|| {
@@ -102,11 +146,12 @@ fn load_cached_fakeout_models() -> HashMap<String, TimeframeFakeoutModels> {
             path: None,
             mtime: None,
             models: HashMap::new(),
+            fast_exit: HashMap::new(),
         })
     });
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
     if guard.path.as_ref() == Some(&path) && guard.mtime == mtime {
-        return guard.models.clone();
+        return (guard.models.clone(), guard.fast_exit.clone());
     }
     if let Ok(raw) = std::fs::read_to_string(&path)
         && let Ok(parsed) = serde_json::from_str::<CapabilityFakeoutFile>(&raw)
@@ -114,8 +159,84 @@ fn load_cached_fakeout_models() -> HashMap<String, TimeframeFakeoutModels> {
         guard.path = Some(path);
         guard.mtime = mtime;
         guard.models = parsed.fakeout_models;
+        guard.fast_exit = parsed.fast_exit_models;
     }
-    guard.models.clone()
+    (guard.models.clone(), guard.fast_exit.clone())
+}
+
+fn load_cached_fakeout_models() -> HashMap<String, TimeframeFakeoutModels> {
+    load_cached_capability_models().0
+}
+
+/// Evaluates the calibrated 2-layer MLP post-entry fast-exit model on an underwater
+/// position (bars +1..+3 after entry). Returns `(cut_prob, should_cut)`.
+/// Strictly zero-latency and abstains (`false`) unless OOS precision >= 75% and FPR <= 10%.
+#[allow(clippy::too_many_arguments)]
+pub fn evaluate_calibrated_fast_exit(
+    interval_minutes: usize,
+    is_short: bool,
+    entry_price: f64,
+    bar_open: f64,
+    bar_close: f64,
+    best_fav_price: f64,
+    worst_adv_price: f64,
+    atr: f64,
+    bars_held: usize,
+) -> (f64, bool) {
+    if bars_held == 0 || bars_held > 3 || !atr.is_finite() || atr <= 1e-9 || !entry_price.is_finite() {
+        return (0.0, false);
+    }
+    let sign = if is_short { -1.0 } else { 1.0 };
+    let unr = sign * (bar_close - entry_price) / atr;
+    if unr >= 0.0 {
+        return (0.0, false);
+    }
+    let tf_key = match interval_minutes {
+        0..=7 => "5m",
+        8..=22 => "15m",
+        _ => "30m",
+    };
+    let (_, fast_exit_map) = load_cached_capability_models();
+    let Some(tf_fe) = fast_exit_map.get(tf_key) else {
+        return (0.0, false);
+    };
+    let m = if is_short { &tf_fe.short } else { &tf_fe.long };
+    if !m.enabled || m.w1.len() != 16 || m.b1.len() != 16 || m.w2.len() != 16 || m.mean.len() != 6 || m.std.len() != 6 {
+        return (0.0, false);
+    }
+    let mfe = sign * (best_fav_price - entry_price) / atr;
+    let mae = sign * (entry_price - worst_adv_price) / atr;
+    let bar_dir_body = sign * (bar_close - bar_open) / atr;
+    let failed_reclaim = if mfe < 0.15 && unr < -0.10 { 1.0 } else { 0.0 };
+    let raw = [
+        unr.clamp(-4.0, 0.0),
+        mfe.clamp(0.0, 4.0),
+        mae.clamp(0.0, 4.0),
+        (bars_held as f64) / 3.0,
+        bar_dir_body.clamp(-4.0, 4.0),
+        failed_reclaim,
+    ];
+    let mut z = [0.0_f64; 6];
+    for j in 0..6 {
+        let s = if m.std[j].is_finite() && m.std[j].abs() > 1e-9 { m.std[j] } else { 1.0 };
+        z[j] = ((raw[j] - m.mean[j]) / s).clamp(-10.0, 10.0);
+    }
+    let mut logit = m.b2;
+    for h_idx in 0..16 {
+        if m.w1[h_idx].len() != 6 {
+            return (0.0, false);
+        }
+        let mut acc = m.b1[h_idx];
+        for j in 0..6 {
+            acc += m.w1[h_idx][j] * z[j];
+        }
+        let act = acc.max(0.0);
+        logit += m.w2[h_idx] * act;
+    }
+    let temp = if m.temperature.is_finite() && m.temperature > 0.05 { m.temperature } else { 1.0 };
+    let prob = 1.0 / (1.0 + (-(logit / temp).clamp(-30.0, 30.0)).exp());
+    let should_cut = prob.is_finite() && prob >= m.threshold;
+    (prob, should_cut)
 }
 
 fn score_fakeout_direction(model: &FakeoutDirectionModel, x: &[f64; 10]) -> (f64, bool) {

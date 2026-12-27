@@ -1967,6 +1967,41 @@ fn run_replay_core(
                         stop: false,
                     }
                 });
+            } else if pending.is_none() && profit_pct < 0.0 && (1..=3).contains(&open.hold_bars) {
+                let bar_atr = trailing_atrs
+                    .as_ref()
+                    .and_then(|v| v.get(i).copied())
+                    .filter(|v| v.is_finite() && *v > 1e-9)
+                    .unwrap_or_else(|| {
+                        let start = i.saturating_sub(13);
+                        let sum: f64 = candles[start..=i]
+                            .iter()
+                            .map(|b| (b.high - b.low).max(1e-9))
+                            .sum();
+                        (sum / (i - start + 1) as f64).max(1e-9)
+                    });
+                let worst_adv = if is_short {
+                    candles[i].high.max(open.entry_price)
+                } else {
+                    candles[i].low.min(open.entry_price)
+                };
+                let (_, should_cut) = crate::rust_jepa::evaluate_calibrated_fast_exit(
+                    interval,
+                    is_short,
+                    open.entry_price,
+                    candles[i].open,
+                    candles[i].close,
+                    prior_peak,
+                    worst_adv,
+                    bar_atr,
+                    open.hold_bars,
+                );
+                if should_cut {
+                    pending = Some(PendingAction::Full {
+                        reason: "JEPA_FAKEOUT_FAST_EXIT",
+                        use_stop_trigger: false,
+                    });
+                }
             }
         } else if pending.is_none() && i >= score_start && i + 1 < score_end {
             let (veto_long, veto_short) = fakeout_vetoes.get(i).copied().unwrap_or((false, false));

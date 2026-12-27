@@ -1023,6 +1023,214 @@ def fit_calibrated_fakeout_head(
     }
 
 
+def fit_calibrated_fast_exit_mlp(
+    candles: list[tuple],
+    is_short: bool,
+    device: torch.device,
+    min_precision: float = 0.75,
+    max_fpr: float = 0.10,
+    min_cuts: int = 5,
+) -> dict:
+    """Train a 2-layer MLP (6 -> 16 -> 1) on post-entry trade trajectories (bars +1..+3)
+    to detect failed follow-through / fakeouts early and cut losses while preserving winners
+    (OOS FPR <= 10%, OOS precision >= 75%).
+    """
+    n = len(candles)
+    empty = {
+        "enabled": False,
+        "threshold": 0.99,
+        "temperature": 1.0,
+        "w1": [[0.0] * 6 for _ in range(16)],
+        "b1": [0.0] * 16,
+        "w2": [0.0] * 16,
+        "b2": 0.0,
+        "mean": [0.0] * 6,
+        "std": [1.0] * 6,
+        "oos_precision": 0.0,
+        "oos_fpr": 0.0,
+        "oos_cuts": 0,
+        "oos_samples": 0,
+    }
+    if n < 80:
+        return empty
+
+    opens = [float(c[1]) for c in candles]
+    highs = [float(c[2]) for c in candles]
+    lows = [float(c[3]) for c in candles]
+    closes = [float(c[4]) for c in candles]
+    tr = [max(highs[0] - lows[0], 1e-9)]
+    for i in range(1, n):
+        tr.append(
+            max(
+                highs[i] - lows[i],
+                abs(highs[i] - closes[i - 1]),
+                abs(lows[i] - closes[i - 1]),
+                1e-9,
+            )
+        )
+    atr = [max(sum(tr[max(0, i - 13) : i + 1]) / (i - max(0, i - 13) + 1), 1e-9) for i in range(n)]
+
+    sign = -1.0 if is_short else 1.0
+    xs: list[list[float]] = []
+    ys: list[float] = []
+
+    for t in range(20, n - 12):
+        a = atr[t]
+        body = closes[t] - opens[t]
+        if (not is_short and body <= 0.0) or (is_short and body >= 0.0):
+            continue
+        entry = closes[t]
+        # Determine eventual outcome over next 10 bars (1.0 ATR symmetric bracket)
+        outcome = None  # 1.0 = eventual SL loss, 0.0 = eventual TP win
+        for j in range(t + 1, min(t + 11, n)):
+            hit_sl = (highs[j] >= entry + a) if is_short else (lows[j] <= entry - a)
+            hit_tp = (lows[j] <= entry - a) if is_short else (highs[j] >= entry + a)
+            if hit_sl and not hit_tp:
+                outcome = 1.0
+                break
+            if hit_tp and not hit_sl:
+                outcome = 0.0
+                break
+        if outcome is None:
+            continue
+
+        best_fav = entry
+        worst_adv = entry
+        for k in (1, 2, 3):
+            idx = t + k
+            if idx >= n:
+                break
+            if is_short:
+                best_fav = min(best_fav, lows[idx])
+                worst_adv = max(worst_adv, highs[idx])
+            else:
+                best_fav = max(best_fav, highs[idx])
+                worst_adv = min(worst_adv, lows[idx])
+            unr = sign * (closes[idx] - entry) / a
+            # Only score underwater bars (we never fast-exit a profitable trade)
+            if unr >= 0.0:
+                continue
+            mfe = sign * (best_fav - entry) / a
+            mae = sign * (entry - worst_adv) / a
+            bar_dir_body = sign * (closes[idx] - opens[idx]) / a
+            failed_reclaim = 1.0 if (mfe < 0.15 and unr < -0.10) else 0.0
+            xs.append(
+                [
+                    _clip(unr, -4.0, 0.0),
+                    _clip(mfe, 0.0, 4.0),
+                    _clip(mae, 0.0, 4.0),
+                    k / 3.0,
+                    _clip(bar_dir_body, -4.0, 4.0),
+                    failed_reclaim,
+                ]
+            )
+            ys.append(outcome)
+
+    if len(xs) < 80:
+        return empty
+
+    split = int(len(xs) * 0.70)
+    x_tr_raw = torch.tensor(xs[:split], dtype=torch.float32)
+    y_tr_cpu = torch.tensor(ys[:split], dtype=torch.float32)
+    x_va_raw = torch.tensor(xs[split:], dtype=torch.float32)
+    y_va_cpu = torch.tensor(ys[split:], dtype=torch.float32)
+
+    mean_t = x_tr_raw.mean(dim=0)
+    std_t = x_tr_raw.std(dim=0, unbiased=False)
+    std_t = torch.where(std_t < 1e-6, torch.ones_like(std_t), std_t)
+
+    x_tr = ((x_tr_raw - mean_t) / std_t).to(device)
+    y_tr = y_tr_cpu.to(device)
+    x_va = ((x_va_raw - mean_t) / std_t).to(device)
+    y_va = y_va_cpu.to(device)
+
+    pos_count = float(y_tr_cpu.sum().item())
+    neg_count = float(len(y_tr_cpu) - pos_count)
+    if pos_count < 5 or neg_count < 5:
+        return empty
+
+    torch.manual_seed(42)
+    fc1 = nn.Linear(6, 16).to(device)
+    fc2 = nn.Linear(16, 1).to(device)
+    opt = torch.optim.AdamW(list(fc1.parameters()) + list(fc2.parameters()), lr=2e-2, weight_decay=2e-2)
+    bce = nn.BCEWithLogitsLoss()
+
+    fc1.train()
+    fc2.train()
+    for _ in range(300):
+        opt.zero_grad(set_to_none=True)
+        h = F.relu(fc1(x_tr))
+        loss = bce(fc2(h).squeeze(-1), y_tr)
+        loss.backward()
+        opt.step()
+
+    fc1.eval()
+    fc2.eval()
+    with torch.no_grad():
+        val_logits = fc2(F.relu(fc1(x_va))).squeeze(-1)
+
+    log_temp = torch.zeros(1, device=device, requires_grad=True)
+    t_opt = torch.optim.Adam([log_temp], lr=5e-2)
+    for _ in range(120):
+        t_opt.zero_grad(set_to_none=True)
+        temp = torch.exp(log_temp).clamp(0.25, 8.0)
+        t_loss = bce(val_logits / temp, y_va)
+        t_loss.backward()
+        t_opt.step()
+
+    temp_val = float(torch.exp(log_temp).clamp(0.25, 8.0).item())
+    with torch.no_grad():
+        probs = torch.sigmoid(val_logits / temp_val).cpu().tolist()
+    y_va_list = y_va_cpu.tolist()
+
+    best_th = 0.99
+    best_prec = 0.0
+    best_fpr = 0.0
+    best_cuts = 0
+    enabled = False
+    n_neg_va = max(sum(1 for y in y_va_list if y == 0.0), 1)
+
+    for step in range(41):
+        th = 0.55 + step * 0.01
+        cuts = 0
+        tp = 0
+        fp = 0
+        for p, y in zip(probs, y_va_list):
+            if p >= th:
+                cuts += 1
+                if y == 1.0:
+                    tp += 1
+                else:
+                    fp += 1
+        if cuts < min_cuts:
+            continue
+        prec = tp / cuts
+        fpr = fp / n_neg_va
+        if prec >= min_precision and fpr <= max_fpr:
+            enabled = True
+            best_th = float(th)
+            best_prec = float(prec)
+            best_fpr = float(fpr)
+            best_cuts = cuts
+            break
+
+    return {
+        "enabled": enabled,
+        "threshold": round(best_th, 4),
+        "temperature": round(temp_val, 6),
+        "w1": [[round(float(v), 6) for v in row] for row in fc1.weight.detach().cpu().tolist()],
+        "b1": [round(float(v), 6) for v in fc1.bias.detach().cpu().tolist()],
+        "w2": [round(float(v), 6) for v in fc2.weight[0].detach().cpu().tolist()],
+        "b2": round(float(fc2.bias[0].detach().cpu().item()), 6),
+        "mean": [round(float(v), 6) for v in mean_t.tolist()],
+        "std": [round(float(v), 6) for v in std_t.tolist()],
+        "oos_precision": round(best_prec, 4),
+        "oos_fpr": round(best_fpr, 4),
+        "oos_cuts": int(best_cuts),
+        "oos_samples": int(len(y_va_list)),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -1385,6 +1593,20 @@ def main() -> int:
             f"(th={short_head['threshold']}, prec={short_head['oos_precision']:.2%}, fpr={short_head['oos_fpr']:.2%}, n={short_head['oos_vetoes']})"
         )
 
+    # Train 2-layer MLP post-entry fast-exit models per timeframe (LONG & SHORT)
+    fast_exit_models: dict[str, dict] = {}
+    for tf in TIMEFRAMES:
+        candles = tf_candles.get(tf) or []
+        long_fe = fit_calibrated_fast_exit_mlp(candles, is_short=False, device=device)
+        short_fe = fit_calibrated_fast_exit_mlp(candles, is_short=True, device=device)
+        fast_exit_models[tf] = {"long": long_fe, "short": short_fe}
+        print(
+            f"  [fast-exit {tf}] LONG enabled={long_fe['enabled']} "
+            f"(th={long_fe['threshold']}, prec={long_fe['oos_precision']:.2%}, fpr={long_fe['oos_fpr']:.2%}, cuts={long_fe['oos_cuts']}) | "
+            f"SHORT enabled={short_fe['enabled']} "
+            f"(th={short_fe['threshold']}, prec={short_fe['oos_precision']:.2%}, fpr={short_fe['oos_fpr']:.2%}, cuts={short_fe['oos_cuts']})"
+        )
+
     assert primary_out is not None
     record = {
         "schema_version": "neural-jepa-capability-v1",
@@ -1401,6 +1623,7 @@ def main() -> int:
         },
         "timeframe_capabilities": timeframe_capabilities,
         "fakeout_models": fakeout_models,
+        "fast_exit_models": fast_exit_models,
         "provenance": {
             "source_db_sha256": sha256_file(args.bars_db),
             "encoder": f"DeepTemporalTransformerJEPA-v2({args.num_layers}L-{args.d_model}d-{args.nhead}H-RoPE-SwiGLU)",
