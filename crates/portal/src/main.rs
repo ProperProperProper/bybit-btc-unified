@@ -281,6 +281,15 @@ async fn handle_connection(mut stream: TcpStream, state: Arc<AppState>) -> Resul
         ("GET", "/api/stream") => {
             serve_sse_stream(&mut stream, &state, &cors_origin).await?;
         }
+        ("GET", "/docs/index.html") => {
+            serve_doc_file(
+                &mut stream,
+                &state.cfg.docs_dir.join("index.html"),
+                "text/html; charset=utf-8",
+                &cors_origin,
+            )
+            .await?;
+        }
         ("GET", "/docs/thesis_paper.pdf") => {
             serve_doc_file(
                 &mut stream,
