@@ -4,17 +4,17 @@
 
 ---
 
-## Copyright & Risk Disclaimer
+## License & Risk Disclaimer
 
-Copyright © 2026. All rights reserved.
+Licensed under MIT OR Apache-2.0 (see `LICENSE`).
 
-**Risk Disclaimer:** This book is written strictly for educational and software engineering purposes. Nothing in this book constitutes financial, investment, legal, or tax advice. Cryptocurrency derivatives and leveraged futures trading carry a high level of risk and may result in the rapid loss of your entire capital. Past performance—whether in backtests, out-of-sample simulations, or paper trading—is not indicative of future results. You are solely responsible for any trading decisions, system deployments, or capital risked using the concepts described herein.
+**Risk Disclaimer:** This guide is written strictly for educational and software engineering purposes. Nothing in this guide constitutes financial, investment, legal, or tax advice. Cryptocurrency derivatives and leveraged futures trading carry a high level of risk and may result in the rapid loss of your entire capital. Past performance—whether in backtests, out-of-sample simulations, or paper trading—is not indicative of future results. You are solely responsible for any trading decisions, system deployments, or capital risked using the concepts described herein.
 
 ---
 
 ## Preface
 
-### Why Another Book on Algorithmic Trading?
+### Why This Architecture?
 
 If you have spent any time building automated crypto trading bots, you have probably experienced the same painful cycle:
 
@@ -29,17 +29,17 @@ When you investigate *why* it failed, the culprit is rarely a syntax error. It i
 - A machine learning model trained to predict raw future prices overfit to market noise and fired low-precision signals during choppy sideways sessions.
 - The execution engine lacked hard, code-enforced guardrails—so a bad afternoon turned into a catastrophic drawdown.
 
-This book was written to break that cycle. It documents the architecture, mathematics, and hard-won engineering lessons behind **JEPA Trader**—a production-grade, deterministic crypto trading suite built in Rust and PyTorch.
+This guide was written to break that cycle. It documents the architecture, mathematics, and hard-won engineering lessons behind **JEPA Trader**—a production-grade, deterministic crypto trading suite built in Rust and PyTorch.
 
-### Who This Book Is For
+### Who This Guide Is For
 
-This book is written for **intermediate algorithmic traders and quantitative builders**. You do not need a PhD in stochastic calculus or deep learning, nor do you need to be a senior Rust compiler engineer. You *do* need:
+This guide is written for **intermediate algorithmic traders and quantitative builders**. You do not need a PhD in stochastic calculus or deep learning, nor do you need to be a senior Rust compiler engineer. You *do* need:
 
 - Familiarity with OHLCV candlestick data, basic technical indicators, and backtesting concepts.
 - Working comfort reading clean, annotated Python and Rust code excerpts.
 - A willingness to treat trading as an **engineering and risk-management discipline** rather than a search for a "secret indicator."
 
-### How This Book Is Structured
+### How This Guide Is Structured
 
 Inspired by the practical, battle-tested tradition of quantitative trading literature, every chapter follows a consistent structure:
 
@@ -49,7 +49,7 @@ Inspired by the practical, battle-tested tradition of quantitative trading liter
 4. **Trade-Offs & Pitfalls:** An honest accounting of what can still go wrong.
 5. **Builder's Checklist & Review Questions:** Concrete rules you can immediately apply to your own trading engine.
 
-By the end of this book, you will not just understand *what* a Joint-Embedding Predictive Architecture (JEPA) is—you will know how to build a complete, fail-closed, regime-aware trading system around it.
+By the end of this guide, you will not just understand *what* a Joint-Embedding Predictive Architecture (JEPA) is—you will know how to build a complete, fail-closed, regime-aware trading system around it.
 
 ---
 
