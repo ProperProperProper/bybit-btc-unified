@@ -1161,27 +1161,65 @@ function renderCandleChart(prefix, payload) {
         ctx.stroke();
         ctx.restore();
       }
-      if (eIdx >= 0 && isFinite(tr.entry_price)) {
-        const ex = xOf(eIdx), ey = yOf(tr.entry_price);
-        ctx.fillStyle = isShort ? '#f97316' : '#22c55e';
+      const drawArrow = (x, y, pointUp, fill, label) => {
+        ctx.save();
+        ctx.fillStyle = fill;
+        ctx.strokeStyle = '#0b1220';
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        if (isShort) {
-          ctx.moveTo(ex, ey + 7); ctx.lineTo(ex - 5, ey - 3); ctx.lineTo(ex + 5, ey - 3);
+        if (pointUp) {
+          // Upward arrow pointing at (x, y)
+          ctx.moveTo(x, y);
+          ctx.lineTo(x - 7, y + 9);
+          ctx.lineTo(x - 2.5, y + 9);
+          ctx.lineTo(x - 2.5, y + 17);
+          ctx.lineTo(x + 2.5, y + 17);
+          ctx.lineTo(x + 2.5, y + 9);
+          ctx.lineTo(x + 7, y + 9);
         } else {
-          ctx.moveTo(ex, ey - 7); ctx.lineTo(ex - 5, ey + 3); ctx.lineTo(ex + 5, ey + 3);
+          // Downward arrow pointing at (x, y)
+          ctx.moveTo(x, y);
+          ctx.lineTo(x - 7, y - 9);
+          ctx.lineTo(x - 2.5, y - 9);
+          ctx.lineTo(x - 2.5, y - 17);
+          ctx.lineTo(x + 2.5, y - 17);
+          ctx.lineTo(x + 2.5, y - 9);
+          ctx.lineTo(x + 7, y - 9);
         }
         ctx.closePath();
         ctx.fill();
+        ctx.stroke();
+
+        // Crisp pill label
+        ctx.font = 'bold 9px ui-monospace, monospace';
+        const tw = ctx.measureText(label).width;
+        const bx = Math.max(padL, Math.min(W - padR - tw - 6, x - tw / 2 - 3));
+        const by = pointUp ? Math.min(H - padB - 13, y + 19) : Math.max(padT, y - 31);
+        ctx.fillStyle = 'rgba(11, 18, 32, 0.88)';
+        ctx.fillRect(bx, by, tw + 6, 12);
+        ctx.strokeStyle = fill;
+        ctx.lineWidth = 1;
+        ctx.strokeRect(bx, by, tw + 6, 12);
+        ctx.fillStyle = fill;
+        ctx.fillText(label, bx + 3, by + 9);
+        ctx.restore();
+      };
+
+      if (eIdx >= 0 && isFinite(tr.entry_price)) {
+        const ex = xOf(eIdx), ey = yOf(tr.entry_price);
+        if (isShort) {
+          drawArrow(ex, ey - 2, false, '#f97316', 'SHORT');
+        } else {
+          drawArrow(ex, ey + 2, true, '#22c55e', 'LONG');
+        }
       }
       if (xIdx >= 0 && isFinite(tr.exit_price)) {
         const xx = xOf(xIdx), xy = yOf(tr.exit_price);
-        ctx.fillStyle = win ? '#4ade80' : '#f87171';
-        ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 1.2;
-        ctx.beginPath();
-        ctx.arc(xx, xy, 4, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        const exitColor = win ? '#4ade80' : '#ef4444';
+        const reason = String(tr.reason || '').toUpperCase();
+        const tag = reason.includes('TAKE_PROFIT') ? 'TP' : (reason.includes('STOP') ? 'SL' : 'EXIT');
+        // Exit arrow points opposite to entry side so it stays visually distinct
+        drawArrow(xx, isShort ? xy + 2 : xy - 2, isShort, exitColor, tag);
       }
     }
   }
