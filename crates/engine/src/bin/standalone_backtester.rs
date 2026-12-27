@@ -1017,14 +1017,33 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
                             .is_some_and(|(&ef, &es)| {
                                 tr_engine::is_uptrend(last_bar.close, ef, es)
                             });
+                        let open_pos_ctx = r
+                            .open_position
+                            .as_ref()
+                            .map(|p| (p.direction, p.entry_price));
+                        let (direct_long, _, direct_long_close) =
+                            tr_engine::alternative_grid::evaluate_direct_math_signal(
+                                &s.candles,
+                                &comb.long_params,
+                                open_pos_ctx.filter(|(d, _)| *d == tr_engine::TradeDirection::Long),
+                            );
+                        let (_, direct_short, direct_short_close) =
+                            tr_engine::alternative_grid::evaluate_direct_math_signal(
+                                &s.candles,
+                                &comb.short_params,
+                                open_pos_ctx.filter(|(d, _)| *d == tr_engine::TradeDirection::Short),
+                            );
                         // Hard rule: double-gate long_signal to false during a downtrend.
-                        let long_signal = is_entry
-                            && active_dir == Some(tr_engine::TradeDirection::Long)
+                        let long_signal = ((is_entry
+                            && active_dir == Some(tr_engine::TradeDirection::Long))
+                            || direct_long)
                             && !latest_downtrend;
                         // Hard rule: double-gate short_signal to false during an uptrend.
-                        let short_signal = is_entry
-                            && active_dir == Some(tr_engine::TradeDirection::Short)
+                        let short_signal = ((is_entry
+                            && active_dir == Some(tr_engine::TradeDirection::Short))
+                            || direct_short)
                             && !latest_uptrend;
+                        let is_exit = is_exit || direct_long_close || direct_short_close;
                         let buy_signal = long_signal || short_signal;
                         let direction_str = match active_dir {
                             Some(tr_engine::TradeDirection::Long) => "long",
