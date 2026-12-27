@@ -517,96 +517,169 @@ fn optimize_combined_long_short(
     let long_cand = long_ranked.first().map(|(c, _)| *c)?;
     let short_cand = short_ranked.first().map(|(c, _)| *c)?;
 
-    let merge_gap_filling =
-        |ranked: &[(&StagedCandidateReport, f64)], max_entries: usize| -> AlternativeGridParams {
-            let mut merged = ranked[0].0.params.clone();
-            let mut seen_entry_disc = std::collections::HashSet::new();
-            for e in &merged.entries {
-                seen_entry_disc.insert(std::mem::discriminant(e));
-            }
-            let mut seen_exit_disc = std::collections::HashSet::new();
-            for ex in &merged.exits {
-                seen_exit_disc.insert(std::mem::discriminant(ex));
-            }
-            let mut covered_ts: Vec<i64> = ranked[0]
-                .0
-                .result
-                .trades
-                .iter()
-                .filter_map(|t| t.entry_time.parse::<i64>().ok())
-                .collect();
+    let merge_gap_filling = |ranked: &[(&StagedCandidateReport, f64)],
+                             max_entries: usize,
+                             max_exits: usize|
+     -> AlternativeGridParams {
+        let mut merged = ranked[0].0.params.clone();
+        let mut seen_entry_disc = std::collections::HashSet::new();
+        for e in &merged.entries {
+            seen_entry_disc.insert(std::mem::discriminant(e));
+        }
+        let mut seen_exit_disc = std::collections::HashSet::new();
+        for ex in &merged.exits {
+            seen_exit_disc.insert(std::mem::discriminant(ex));
+        }
+        let mut covered_ts: Vec<i64> = ranked[0]
+            .0
+            .result
+            .trades
+            .iter()
+            .filter_map(|t| t.entry_time.parse::<i64>().ok())
+            .collect();
 
-            // Greedily pick the next profitable candidate that fills the most uncovered time gaps
-            // (trades at least 4h away from already-covered entries).
-            while merged.entries.len() < max_entries {
-                let mut best_next: Option<(&StagedCandidateReport, usize, f64)> = None;
-                for &(cand, cscore) in ranked.iter().skip(1) {
-                    if cand.result.total_return_pct <= 0.0 || cand.result.contains_liquidation() {
-                        continue;
-                    }
-                    let has_new_entry = cand
+        // Greedily pick the next profitable candidate that fills the most uncovered time gaps
+        // (trades at least 4h away from already-covered entries), allowing up to `max_entries`
+        // (up to 8) and `max_exits` (up to 8) distinct mechanisms if beneficial.
+        while merged.entries.len() < max_entries || merged.exits.len() < max_exits {
+            let mut best_next: Option<(&StagedCandidateReport, usize, f64)> = None;
+            for &(cand, cscore) in ranked.iter().skip(1) {
+                if cand.result.total_return_pct <= 0.0 || cand.result.contains_liquidation() {
+                    continue;
+                }
+                let has_new_entry = merged.entries.len() < max_entries
+                    && cand
                         .params
                         .entries
                         .iter()
                         .any(|e| !seen_entry_disc.contains(&std::mem::discriminant(e)));
-                    if !has_new_entry {
-                        continue;
-                    }
-                    let gap_fills = cand
-                        .result
-                        .trades
+                let has_new_exit = merged.exits.len() < max_exits
+                    && cand
+                        .params
+                        .exits
                         .iter()
-                        .filter(|t| t.net_pnl > 0.0)
-                        .filter_map(|t| t.entry_time.parse::<i64>().ok())
-                        .filter(|&et| {
-                            covered_ts.iter().all(|&ct| (et - ct).abs() >= 4 * 3600)
-                        })
-                        .count();
-                    let is_better = best_next.as_ref().is_none_or(|(_, bg, bs)| {
-                        gap_fills > *bg || (gap_fills == *bg && cscore > *bs)
-                    });
-                    if is_better {
-                        best_next = Some((cand, gap_fills, cscore));
-                    }
+                        .any(|ex| !seen_exit_disc.contains(&std::mem::discriminant(ex)));
+                if !has_new_entry && !has_new_exit {
+                    continue;
                 }
-                let Some((chosen, _, _)) = best_next else {
-                    break;
-                };
-                for e in &chosen.params.entries {
-                    if merged.entries.len() >= max_entries {
-                        break;
-                    }
-                    if seen_entry_disc.insert(std::mem::discriminant(e)) {
-                        merged.entries.push(*e);
-                    }
-                }
-                for ex in &chosen.params.exits {
-                    if merged.exits.len() >= 2 {
-                        break;
-                    }
-                    if seen_exit_disc.insert(std::mem::discriminant(ex)) {
-                        merged.exits.push(*ex);
-                    }
-                }
-                for t in &chosen.result.trades {
-                    if let Ok(et) = t.entry_time.parse::<i64>() {
-                        covered_ts.push(et);
-                    }
+                let gap_fills = cand
+                    .result
+                    .trades
+                    .iter()
+                    .filter(|t| t.net_pnl > 0.0)
+                    .filter_map(|t| t.entry_time.parse::<i64>().ok())
+                    .filter(|&et| covered_ts.iter().all(|&ct| (et - ct).abs() >= 4 * 3600))
+                    .count();
+                let is_better = best_next.as_ref().is_none_or(|(_, bg, bs)| {
+                    gap_fills > *bg || (gap_fills == *bg && cscore > *bs)
+                });
+                if is_better {
+                    best_next = Some((cand, gap_fills, cscore));
                 }
             }
-            merged
-        };
+            let Some((chosen, _, _)) = best_next else {
+                break;
+            };
+            for e in &chosen.params.entries {
+                if merged.entries.len() >= max_entries {
+                    break;
+                }
+                if seen_entry_disc.insert(std::mem::discriminant(e)) {
+                    merged.entries.push(*e);
+                }
+            }
+            for ex in &chosen.params.exits {
+                if merged.exits.len() >= max_exits {
+                    break;
+                }
+                if seen_exit_disc.insert(std::mem::discriminant(ex)) {
+                    merged.exits.push(*ex);
+                }
+            }
+            for t in &chosen.result.trades {
+                if let Ok(et) = t.entry_time.parse::<i64>() {
+                    covered_ts.push(et);
+                }
+            }
+        }
+        merged
+    };
+
+    // JEPA Drawdown-Reduction Mutation: tighten spacing & add protective breakeven/trailing exits
+    // onto high-return candidates so high-return/high-DD strategies can compete with lower DD.
+    let harden_for_lower_dd = |base: &AlternativeGridParams| -> AlternativeGridParams {
+        let mut p = base.clone();
+        match &mut p.construction {
+            crate::alternative_grid::GridConstruction::Percentage { spacing_pct } => {
+                *spacing_pct = (*spacing_pct * 0.75).clamp(0.004, 0.03);
+            }
+            crate::alternative_grid::GridConstruction::VolatilityAdaptive {
+                base_spacing_pct, ..
+            } => {
+                *base_spacing_pct = (*base_spacing_pct * 0.75).clamp(0.004, 0.03);
+            }
+            _ => {}
+        }
+        let has_sb = p.exits.iter().any(|e| {
+            matches!(
+                e,
+                crate::alternative_grid::GridExitFamily::SmartBreakeven { .. }
+            )
+        });
+        if !has_sb && p.exits.len() < 8 {
+            p.exits
+                .push(crate::alternative_grid::GridExitFamily::SmartBreakeven {
+                    atr_period: 14,
+                    arm_atr_multiple: 1.0,
+                    lock_atr_multiple: 0.2,
+                });
+        }
+        let has_st = p.exits.iter().any(|e| {
+            matches!(
+                e,
+                crate::alternative_grid::GridExitFamily::SupertrendTrail { .. }
+            )
+        });
+        if !has_st && p.exits.len() < 8 {
+            p.exits
+                .push(crate::alternative_grid::GridExitFamily::SupertrendTrail {
+                    atr_period: 14,
+                    multiplier: 2.0,
+                });
+        }
+        p
+    };
 
     let mut candidate_pairs: Vec<(AlternativeGridParams, AlternativeGridParams)> = vec![(
         long_cand.params.clone(),
         short_cand.params.clone(),
     )];
-    for max_entries in [2usize, 3usize] {
-        let ens_long = merge_gap_filling(&long_ranked, max_entries);
-        let ens_short = merge_gap_filling(&short_ranked, max_entries);
-        if ens_long.entries.len() > 1 || ens_short.entries.len() > 1 {
-            candidate_pairs.push((ens_long, ens_short));
+    // Multi-entry + multi-exit ensembles up to 8 entries / 8 exits
+    for (max_e, max_x) in [(2usize, 3usize), (4, 4), (6, 6), (8, 8)] {
+        let ens_long = merge_gap_filling(&long_ranked, max_e, max_x);
+        let ens_short = merge_gap_filling(&short_ranked, max_e, max_x);
+        if ens_long.entries.len() > 1
+            || ens_short.entries.len() > 1
+            || ens_long.exits.len() > 1
+            || ens_short.exits.len() > 1
+        {
+            candidate_pairs.push((ens_long.clone(), ens_short.clone()));
+            candidate_pairs.push((harden_for_lower_dd(&ens_long), harden_for_lower_dd(&ens_short)));
         }
+    }
+    // Also pair highest-raw-return LONG & SHORT finalists with JEPA DD-hardening mutations
+    if let (Some((hi_l, _)), Some((hi_s, _))) = (
+        long_ranked
+            .iter()
+            .max_by(|a, b| a.0.result.total_return_pct.total_cmp(&b.0.result.total_return_pct)),
+        short_ranked
+            .iter()
+            .max_by(|a, b| a.0.result.total_return_pct.total_cmp(&b.0.result.total_return_pct)),
+    ) {
+        candidate_pairs.push((
+            harden_for_lower_dd(&hi_l.params),
+            harden_for_lower_dd(&hi_s.params),
+        ));
     }
 
     const ALLOC_GRID: [(f64, f64); 1] = [(0.95, 0.95)];
