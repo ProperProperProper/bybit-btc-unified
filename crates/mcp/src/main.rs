@@ -376,12 +376,15 @@ async fn format_http_response(url: &str, resp: reqwest::Response) -> Value {
 }
 
 fn percent_encode_query_value(s: &str) -> String {
-    s.replace('%', "%25")
-        .replace(' ', "%20")
-        .replace('&', "%26")
-        .replace('+', "%2B")
-        .replace('#', "%23")
-        .replace('?', "%3F")
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
 }
 
 fn tool_ok(text: impl Into<String>) -> Value {
@@ -734,8 +737,16 @@ mod tests {
             "Trending%20Up"
         );
         assert_eq!(
-            percent_encode_query_value("a%b c&d+e#f?g"),
-            "a%25b%20c%26d%2Be%23f%3Fg"
+            percent_encode_query_value("a%b c&d+e#f?g=h"),
+            "a%25b%20c%26d%2Be%23f%3Fg%3Dh"
+        );
+        assert_eq!(
+            percent_encode_query_value("unreserved-_.~"),
+            "unreserved-_.~"
+        );
+        assert_eq!(
+            percent_encode_query_value("line\nbreak\u{00e9}"),
+            "line%0Abreak%C3%A9"
         );
     }
 }

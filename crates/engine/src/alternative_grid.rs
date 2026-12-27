@@ -28,7 +28,7 @@ pub const ALT_GRID_HOLD_BARS_BOUNDS: (usize, usize) = (1, 2_880);
 /// ensure coverage across BTC 30-minute market regimes.
 // Sparse markets may legitimately produce a single useful entry family. The
 // hard gates are profitability, finite metrics, parity, liquidation, and DD.
-pub const ALT_GRID_ENTRY_STACK_BOUNDS: (usize, usize) = (1, 6);
+pub const ALT_GRID_ENTRY_STACK_BOUNDS: (usize, usize) = (1, 8);
 pub const ALT_GRID_ENTRY_ATR_PERIOD_BOUNDS: (usize, usize) = (4, 64);
 /// Mandatory safety-exit EMA search space. These are candidate-owned fields,
 /// independent of whichever entry families happen to be selected.
@@ -309,7 +309,7 @@ pub fn canonical_exit_stack(exits: &[GridExitFamily]) -> Vec<GridExitFamily> {
             continue;
         }
         selected.push(exit);
-        if selected.len() == 4 {
+        if selected.len() == 7 {
             break;
         }
     }

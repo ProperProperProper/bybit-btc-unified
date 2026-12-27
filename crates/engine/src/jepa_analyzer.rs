@@ -442,21 +442,44 @@ pub fn analyze_winner_with_jepa(
     });
 
     // Detect missed directional opportunities: sustained (>= 6 bar) Trending Up / Trending Down
-    // episodes where the winning strategy took 0 trades.
+    // episodes where the winning strategy took 0 matching directional trades.
     let mut missed_opportunities = Vec::new();
-    let trade_entry_ts: Vec<i64> = winner
+    let parse_ts = |raw: &str| -> Option<i64> {
+        let ts = raw
+            .parse::<i64>()
+            .ok()
+            .map(|v| if v > 1_000_000_000_000 { v / 1000 } else { v })
+            .or_else(|| {
+                chrono::DateTime::parse_from_rfc3339(raw)
+                    .ok()
+                    .map(|dt| dt.timestamp())
+            })?;
+        (ts > 0).then_some(ts)
+    };
+    let winner_is_short = winner.params.direction == crate::model::TradeDirection::Short;
+    let trade_spans: Vec<(i64, i64, bool)> = winner
         .result
         .trades
         .iter()
-        .filter_map(|t| t.entry_time.parse::<i64>().ok())
+        .filter_map(|t| {
+            let et = parse_ts(&t.entry_time)?;
+            let xt = parse_ts(&t.exit_time).unwrap_or(et).max(et);
+            let is_short = t
+                .strategy_snapshot
+                .as_ref()
+                .map(|s| s.params.direction == crate::model::TradeDirection::Short)
+                .unwrap_or(winner_is_short);
+            Some((et, xt, is_short))
+        })
         .collect();
-    for (target_regime, dir_label) in [
-        (JepaRegime::TrendingUp, "long"),
-        (JepaRegime::TrendingDown, "short"),
+    let warmup_start = crate::staged_research::STAGED_RESEARCH_WARMUP_START.min(tags.len());
+    for (target_regime, dir_label, want_short) in [
+        (JepaRegime::TrendingUp, "long", false),
+        (JepaRegime::TrendingDown, "short", true),
     ] {
         let mut uncovered_episodes = 0usize;
         let mut missed_move_pct = 0.0f64;
-        let mut i = 0usize;
+        let mut i = warmup_start;
         while i < tags.len() {
             if tags[i].regime != target_regime {
                 i += 1;
@@ -471,9 +494,11 @@ pub fn analyze_winner_with_jepa(
             if len >= 6 {
                 let start_ts = tags[start].ts;
                 let end_ts = tags[end].ts;
-                let had_trade = trade_entry_ts
+                let had_trade = trade_spans
                     .iter()
-                    .any(|&ts| ts >= start_ts && ts <= end_ts);
+                    .any(|&(et, xt, is_short)| {
+                        is_short == want_short && et <= end_ts && xt >= start_ts
+                    });
                 if !had_trade {
                     uncovered_episodes += 1;
                     let c0 = candles[start].close;

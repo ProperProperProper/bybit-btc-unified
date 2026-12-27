@@ -531,7 +531,7 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                     {
                         *current = format!("{}m:{}", interval_minutes, stage.label());
                         *completed = done;
-                        *all = (*all).max(total);
+                        *all = total;
                     }
                 };
                 let mut research_cfg = StagedResearchConfig::default();

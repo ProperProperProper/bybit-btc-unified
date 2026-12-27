@@ -602,6 +602,7 @@ fn optimize_combined_long_short(
                 }
             }
         }
+        merged.exits = crate::alternative_grid::canonical_exit_stack(&merged.exits);
         merged
     };
 
@@ -647,6 +648,7 @@ fn optimize_combined_long_short(
                     multiplier: 2.0,
                 });
         }
+        p.exits = crate::alternative_grid::canonical_exit_stack(&p.exits);
         p
     };
 
@@ -803,8 +805,11 @@ fn optimize_combined_long_short(
                 };
                 let blended_score = 0.45 * risk_adjusted_score(&result) + 0.55 * oos_score;
                 let gap_mult = max_idle_gap_factor(&result);
-                let score =
-                    blended_score * coverage_multiplier * trade_activity_mult * gap_mult;
+                let score = if blended_score > 0.0 {
+                    blended_score * coverage_multiplier * trade_activity_mult * gap_mult
+                } else {
+                    blended_score / gap_mult.max(0.1)
+                };
                 let is_better = best.as_ref().is_none_or(
                     |(best_eligible, best_both, best_score, _, _, _, _, _)| {
                         (eligible && !*best_eligible)

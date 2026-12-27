@@ -504,10 +504,12 @@ fn build_playbook_from_tags(
         };
         if let Some((_, _, _, trades)) = candidates.iter().find(|(id, _, _, _)| id == &spec.candidate_id) {
             for tr in *trades {
-                let Ok(et) = tr.entry_time.parse::<i64>() else {
+                let et = parse_trade_ts(&tr.entry_time);
+                if et <= 0 {
                     continue;
-                };
-                let xt = tr.exit_time.parse::<i64>().unwrap_or(et);
+                }
+                let xt_raw = parse_trade_ts(&tr.exit_time);
+                let xt = if xt_raw > 0 { xt_raw } else { et };
                 let tag_opt = ts_to_idx.get(&et).map(|&idx| &tags[idx]).or_else(|| {
                     tags.iter()
                         .min_by_key(|t| (t.ts - et).abs())
@@ -528,8 +530,13 @@ fn build_playbook_from_tags(
     }
     routed_trades.sort_by_key(|(et, xt, _, _, _)| (*et, *xt));
 
-    let mut equity = 100.0f64;
-    let mut peak = 100.0f64;
+    let starting_capital = if report.config.capital.is_finite() && report.config.capital > 0.0 {
+        report.config.capital
+    } else {
+        100.0
+    };
+    let mut equity = starting_capital;
+    let mut peak = starting_capital;
     let mut max_dd_pct = 0.0f64;
     let mut last_exit_ts = i64::MIN;
     let mut trade_count = 0usize;
@@ -571,21 +578,15 @@ fn build_playbook_from_tags(
     }
 
     let regime_switched_backtest = if trade_count > 0 {
-        let net_pnl = equity - 100.0;
-        let profit_factor = if gross_loss > 0.0 {
-            gross_profit / gross_loss
-        } else if gross_profit > 0.0 {
-            gross_profit
-        } else {
-            0.0
-        };
+        let net_pnl = equity - starting_capital;
+        let profit_factor = compute_profit_factor(gross_profit, gross_loss);
         Some(RegimeSwitchedBacktestSummary {
             trade_count,
             long_trades,
             short_trades,
             win_rate: (wins as f64 / trade_count as f64) * 100.0,
             net_pnl,
-            total_return_pct: net_pnl,
+            total_return_pct: (net_pnl / starting_capital) * 100.0,
             max_drawdown_pct: max_dd_pct,
             profit_factor,
             regimes_traded: regimes_set.into_iter().collect(),

@@ -1329,7 +1329,7 @@ async fn sync_and_reconcile_once(
                             );
                             false
                         } else {
-                            execute_or_dry_run_order(
+                            match execute_or_dry_run_order(
                                 config_root,
                                 client,
                                 armed,
@@ -1341,7 +1341,25 @@ async fn sync_and_reconcile_once(
                                 "STRATEGY_SCALE_IN",
                             )
                             .await
-                            .is_ok()
+                            {
+                                Ok(executed) => {
+                                    if executed {
+                                        apply_live_protective_stops(
+                                            config_root,
+                                            client,
+                                            armed,
+                                            cli_armed,
+                                            &snap,
+                                            ref_price,
+                                            want_long,
+                                            "STRATEGY_SCALE_IN",
+                                        )
+                                        .await;
+                                    }
+                                    true
+                                }
+                                Err(_) => false,
+                            }
                         }
                     } else {
                         true
@@ -1427,6 +1445,7 @@ fn spawn_web_gui(
                 let first_line = header_block.lines().next().unwrap_or("");
                 let is_post = first_line.starts_with("POST ");
                 let expected_origin = format!("http://127.0.0.1:{port}");
+                let expected_localhost_origin = format!("http://localhost:{port}");
                 let origins: Vec<&str> = header_block
                     .lines()
                     .skip(1)
@@ -1441,7 +1460,9 @@ fn spawn_web_gui(
                     .collect();
                 let origin_ok = !is_post
                     || origins.is_empty()
-                    || (origins.len() == 1 && origins[0].eq_ignore_ascii_case(&expected_origin));
+                    || (origins.len() == 1
+                        && (origins[0].eq_ignore_ascii_case(&expected_origin)
+                            || origins[0].eq_ignore_ascii_case(&expected_localhost_origin)));
 
                 let (status, ctype, body) = if oversized {
                     (
@@ -1754,10 +1775,16 @@ fn main() {
                     cfg.max_daily_loss_usd,
                 )
                 .await;
-                last_seen_desired = desired_position_from_snapshot(&runner.get_snapshot())
-                    .ok()
-                    .flatten()
-                    .map(|(is_long, qty, _)| (is_long, to_milli_lots(qty)));
+                let had_sync_error = live_state
+                    .read()
+                    .map(|st| st.last_error.is_some())
+                    .unwrap_or(false);
+                if !had_sync_error {
+                    last_seen_desired = desired_position_from_snapshot(&runner.get_snapshot())
+                        .ok()
+                        .flatten()
+                        .map(|(is_long, qty, _)| (is_long, to_milli_lots(qty)));
+                }
                 if full_sync_due {
                     last_full_sync = tokio::time::Instant::now();
                     first_run = false;

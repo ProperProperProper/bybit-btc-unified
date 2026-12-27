@@ -602,8 +602,8 @@ async fn serve_sse_stream(
          Connection: keep-alive\r\n\
          Access-Control-Allow-Origin: {cors_origin}\r\n\r\n"
     );
-    stream.write_all(header.as_bytes()).await?;
-    stream.flush().await?;
+    tokio::time::timeout(Duration::from_secs(5), stream.write_all(header.as_bytes())).await??;
+    tokio::time::timeout(Duration::from_secs(5), stream.flush()).await??;
 
     let mut interval = tokio::time::interval(Duration::from_secs(2));
     let mut last_paper_ts: i64 = 0;
@@ -637,7 +637,16 @@ async fn serve_sse_stream(
         } else {
             ": keepalive\n\n".to_string()
         };
-        if stream.write_all(chunk.as_bytes()).await.is_err() || stream.flush().await.is_err() {
+        let write_ok = matches!(
+            tokio::time::timeout(Duration::from_secs(5), stream.write_all(chunk.as_bytes())).await,
+            Ok(Ok(()))
+        );
+        let flush_ok = write_ok
+            && matches!(
+                tokio::time::timeout(Duration::from_secs(5), stream.flush()).await,
+                Ok(Ok(()))
+            );
+        if !flush_ok {
             break;
         }
     }

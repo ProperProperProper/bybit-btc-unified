@@ -234,16 +234,23 @@ impl BarCache {
         // Historical backfills may legitimately use timestamps older than the
         // wall-clock retention horizon. Do not erase the just-inserted batch;
         // prune only when this call is part of the current live stream.
-        if (kind == "funding" && ts >= cutoff)
-            || (kind != "funding" && ts >= cutoff.saturating_mul(1000))
-        {
+        let is_live_stream = if kind == "funding" || ts < 1_000_000_000_000 {
+            ts >= cutoff
+        } else {
+            ts >= cutoff.saturating_mul(1000)
+        };
+        if is_live_stream {
             tx.execute(
-            "DELETE FROM market_events WHERE symbol='BTCUSDT' AND kind='funding' AND ts > 1000000000 AND ts < ?1",
+                "DELETE FROM market_events WHERE symbol='BTCUSDT' AND kind='funding' AND ts > 1000000000 AND ts < ?1",
                 params![cutoff],
             )?;
             tx.execute(
-            "DELETE FROM market_events WHERE symbol='BTCUSDT' AND kind <> 'funding' AND ts > 1000000000000 AND ts < ?1",
+                "DELETE FROM market_events WHERE symbol='BTCUSDT' AND kind <> 'funding' AND ts > 1000000000000 AND ts < ?1",
                 params![cutoff * 1000],
+            )?;
+            tx.execute(
+                "DELETE FROM market_events WHERE symbol='BTCUSDT' AND kind <> 'funding' AND ts < 1000000000000 AND ts < ?1",
+                params![cutoff],
             )?;
         }
         tx.commit()?;

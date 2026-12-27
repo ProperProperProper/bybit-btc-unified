@@ -5,7 +5,7 @@ use crate::exits::{
 use crate::model::{
     AlternativeGridParams, BacktestResult, DEFAULT_TESTING_BALANCE, ExecutionAuditEvent,
     MarketSessionPhase, PaperOrder, PaperOrderEvent, PaperPosition, PendingPaperEntry,
-    PromotionGate, STRATEGY_INTERVALS, SignalAlert, SignalAlertType, StrategyParams,
+    PromotionGate, SignalAlert, SignalAlertType, StrategyParams,
     StrategySignal, SymbolPaperConfig, Trade, TradeDirection, TradeStrategySnapshot,
     format_interval_label, is_promotion_eligible, merge_bar_series, normalize_strategy_interval,
     strategy_timeframe,
@@ -948,16 +948,30 @@ impl PaperTradingBot {
         let Some(regime) = self.jepa_regime.as_ref().map(|r| r.regime.clone()) else {
             return;
         };
-        let db_path = runtime_dir(&self.config_root).join("bars.sqlite3");
-        let Ok(Some(entry)) = crate::strategy_library::best_strategy_for_regime(&db_path, &regime)
+        let local_db = runtime_dir(&self.config_root).join("bars.sqlite3");
+        let db_path = if local_db.exists() {
+            local_db
+        } else {
+            tr_data::runtime_dir().join("bars.sqlite3")
+        };
+        let Ok(entries) = crate::strategy_library::list_strategies(&db_path, Some(&regime), 50)
         else {
             return;
         };
-        if !entry.direction.eq_ignore_ascii_case("combined")
-            || entry.interval_minutes as usize != self.active_interval
-        {
+        let Some(entry) = entries
+            .into_iter()
+            .filter(|e| {
+                e.direction.eq_ignore_ascii_case("combined")
+                    && e.interval_minutes as usize == self.active_interval
+            })
+            .max_by(|a, b| {
+                a.score
+                    .partial_cmp(&b.score)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            })
+        else {
             return;
-        }
+        };
         let Ok(val) = serde_json::from_str::<serde_json::Value>(&entry.params_json) else {
             return;
         };
@@ -973,6 +987,9 @@ impl PaperTradingBot {
         };
         long_p.direction = TradeDirection::Combined;
         short_p.direction = TradeDirection::Short;
+        if long_p.validate_for_promotion().is_err() || short_p.validate_for_promotion().is_err() {
+            return;
+        }
         if self.active_alternative_params.as_ref() == Some(&long_p)
             && self.active_short_alternative_params.as_ref() == Some(&short_p)
         {

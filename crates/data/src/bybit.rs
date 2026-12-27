@@ -1855,7 +1855,7 @@ impl BybitClient {
                     backoff = Duration::from_secs(1);
                     if let Err(error) = ws
                         .send(Message::Text(
-                            serde_json::json!({"op":"subscribe","args":["kline.5.BTCUSDT","kline.15.BTCUSDT","kline.30.BTCUSDT","tickers.BTCUSDT"]})
+                            serde_json::json!({"op":"subscribe","args":["kline.5.BTCUSDT","kline.15.BTCUSDT","kline.30.BTCUSDT"]})
                                 .to_string()
                                 .into(),
                         ))

@@ -375,16 +375,21 @@ impl BotSnapshot {
             last_research_trigger_ts: bot.last_research_trigger_ts,
             last_research_trigger_data_ts: bot.last_research_trigger_data_ts,
             margin,
-            mark_price: margin.map(|m| {
-                let qty = bot
-                    .positions
-                    .values()
-                    .find(|p| p.qty > 0.0)
-                    .map(|p| p.qty)
-                    .unwrap_or(bot.position_qty)
-                    .max(f64::MIN_POSITIVE);
-                m.position_value / qty
-            }),
+            mark_price: margin
+                .map(|m| {
+                    let qty = bot
+                        .positions
+                        .values()
+                        .find(|p| p.qty > 0.0)
+                        .map(|p| p.qty)
+                        .unwrap_or(bot.position_qty)
+                        .max(f64::MIN_POSITIVE);
+                    m.position_value / qty
+                })
+                .or_else(|| {
+                    bot.latest_mark_price
+                        .filter(|p| p.is_finite() && *p > 0.0)
+                }),
             jepa_regime: bot.jepa_regime.clone(),
         }
     }

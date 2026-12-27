@@ -325,7 +325,7 @@
   }
   details.raw-details {
     margin-top: 16px;
-    background: var(--card);
+    background: var(--panel);
     border: 1px solid var(--border);
     border-radius: 10px;
     padding: 10px 14px;
@@ -1031,6 +1031,14 @@ const _chartPayloads = {};
 const _chartEventsBound = {};
 let _cachedWinningParams = { long_params: null, short_params: null, fast_period: 5, slow_period: 12 };
 
+function parseTradeTs(v) {
+  if (v == null || v === '') return NaN;
+  const n = Number(v);
+  if (isFinite(n)) return n > 1e12 ? Math.floor(n / 1000) : n;
+  const parsed = Date.parse(v);
+  return isFinite(parsed) ? Math.floor(parsed / 1000) : NaN;
+}
+
 function renderCandleChart(prefix, payload) {
   const canvas = document.getElementById(`${prefix}-chart-canvas`);
   const tooltip = document.getElementById(`${prefix}-chart-tooltip`);
@@ -1265,8 +1273,8 @@ function renderCandleChart(prefix, payload) {
       return best;
     };
     for (const tr of trades) {
-      const eTs = Number(tr.entry_time);
-      const xTs = Number(tr.exit_time);
+      const eTs = parseTradeTs(tr.entry_time);
+      const xTs = parseTradeTs(tr.exit_time);
       const eIdx = findBarIdx(eTs);
       const xIdx = findBarIdx(xTs);
       const dir = String(tr.strategy_snapshot?.params?.direction || 'long').toLowerCase();
@@ -1604,8 +1612,8 @@ async function loadPaper() {
       candles: d.chart_candles,
       total_candles: d.chart_candles.length,
       winning_candidate_id: d.active_candidate_id || 'Paper Combined L+S',
-      fast_period: lp?.safety_ema_fast || wp.fast_period || 5,
-      slow_period: lp?.safety_ema_slow || wp.slow_period || 12,
+      fast_period: d.chart_ema_fast_period || lp?.safety_ema_fast || 5,
+      slow_period: d.chart_ema_slow_period || lp?.safety_ema_slow || 12,
       long_params: lp,
       short_params: sp,
       trades,
@@ -1720,8 +1728,8 @@ async function loadLive() {
       candles: d.chart_candles,
       total_candles: d.chart_candles.length,
       winning_candidate_id: d.active_candidate_id || 'Live Combined L+S',
-      fast_period: lp?.safety_ema_fast || wp.fast_period || 5,
-      slow_period: lp?.safety_ema_slow || wp.slow_period || 12,
+      fast_period: d.chart_ema_fast_period || lp?.safety_ema_fast || 5,
+      slow_period: d.chart_ema_slow_period || lp?.safety_ema_slow || 12,
       long_params: lp,
       short_params: sp,
       trades: Array.isArray(d.trade_history) ? d.trade_history : [],
@@ -1970,20 +1978,18 @@ setInterval(loadHealth, 10000);
       const msg = JSON.parse(ev.data);
       const c = msg.candle;
       if (!c || !c.ts) return;
-      for (const prefix of ['paper', 'live']) {
-        const p = _chartPayloads[prefix];
-        if (!p || !Array.isArray(p.candles) || p.candles.length === 0) continue;
-        const last = p.candles[p.candles.length - 1];
-        if (last.ts === c.ts) {
-          p.candles[p.candles.length - 1] = c;
-        } else if (c.ts > last.ts) {
-          p.candles.push(c);
-          p.total_candles = p.candles.length;
-        }
-        const tabId = prefix === 'paper' ? 'tab-paper' : 'tab-live';
-        if (document.getElementById(tabId)?.classList.contains('active')) {
-          renderCandleChart(prefix, p);
-        }
+      const prefix = 'paper';
+      const p = _chartPayloads[prefix];
+      if (!p || !Array.isArray(p.candles) || p.candles.length === 0) return;
+      const last = p.candles[p.candles.length - 1];
+      if (last.ts === c.ts) {
+        p.candles[p.candles.length - 1] = c;
+      } else if (c.ts > last.ts) {
+        p.candles.push(c);
+        p.total_candles = p.candles.length;
+      }
+      if (document.getElementById('tab-paper')?.classList.contains('active')) {
+        renderCandleChart(prefix, p);
       }
     } catch (_) {}
   });
