@@ -724,9 +724,14 @@ async fn sync_and_reconcile_once(
     let effective_max_daily_loss_usd =
         resolve_effective_max_daily_loss_usd(max_daily_loss_usd, wallet_balance);
 
+    let is_armed_now = armed.load(Ordering::SeqCst);
     let mut circuit_tripped = false;
     if let Some(dpnl) = daily_pnl_opt {
-        if effective_max_daily_loss_usd.is_finite() && dpnl <= -effective_max_daily_loss_usd {
+        if is_armed_now
+            && effective_max_daily_loss_usd.is_finite()
+            && effective_max_daily_loss_usd > 0.0
+            && dpnl <= -effective_max_daily_loss_usd
+        {
             circuit_tripped = true;
             if armed.swap(false, Ordering::SeqCst) {
                 append_audit_event(
@@ -803,7 +808,7 @@ async fn sync_and_reconcile_once(
     let tick_age_secs = now_epoch_secs().saturating_sub(snap.last_tick_ts.max(0) as u64);
     let skip_reason: Option<&str> = if last_error.is_some() {
         Some("sync_error")
-    } else if circuit_tripped && live_pos.is_none() {
+    } else if is_armed_now && circuit_tripped && live_pos.is_none() {
         Some("circuit_breaker")
     } else if !snap.running {
         Some("runner_stopped")
@@ -1504,6 +1509,21 @@ fn spawn_web_gui(
                     }
                     append_audit_event(&config_root, "CONTROL", serde_json::json!({"action": "disarm"}));
                     ("200 OK", "application/json", r#"{"ok":true,"armed":false}"#.to_string())
+                } else if first_line.starts_with("POST /api/reset ") {
+                    if let Ok(mut st) = live_state.write() {
+                        st.circuit_breaker_tripped = false;
+                        st.daily_realized_pnl = 0.0;
+                        st.last_error = None;
+                        st.orders.clear();
+                        st.equity_history.clear();
+                        st.closed_pnl.clear();
+                    }
+                    append_audit_event(&config_root, "CONTROL", serde_json::json!({"action": "reset"}));
+                    (
+                        "200 OK",
+                        "application/json",
+                        r#"{"ok":true,"reset":true,"circuit_breaker_tripped":false}"#.to_string(),
+                    )
                 } else if first_line.starts_with("POST /api/flatten ") {
                     armed.store(false, Ordering::SeqCst);
                     if let Ok(mut st) = live_state.write() {
