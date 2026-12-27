@@ -239,25 +239,25 @@ header#title-block-header { display: none; }
   text-decoration: none;
 }
 
-.cta-primary {
-  background: var(--ink);
-  color: #ffffff;
+a.cta-primary, a.cta-primary:visited {
+  background: var(--accent);
+  color: #ffffff !important;
 }
-.cta-primary:hover { background: #33332e; color: #ffffff; }
+a.cta-primary:hover { background: var(--accent-hover); color: #ffffff !important; }
 
-.cta-secondary {
+a.cta-secondary, a.cta-secondary:visited {
   background: #ffffff;
-  color: var(--ink);
+  color: var(--ink) !important;
   border: 1px solid #d4d1c7;
 }
-.cta-secondary:hover { background: var(--surface); color: var(--ink); }
+a.cta-secondary:hover { background: var(--surface); color: var(--ink) !important; }
 
-.cta-sponsor {
+a.cta-sponsor, a.cta-sponsor:visited {
   background: #fff5f8;
-  color: #9d174d;
+  color: #9d174d !important;
   border: 1px solid #f3c6d8;
 }
-.cta-sponsor:hover { background: #fce7f0; color: #831843; }
+a.cta-sponsor:hover { background: #fce7f0; color: #831843 !important; }
 
 .spec-grid {
   display: grid;
