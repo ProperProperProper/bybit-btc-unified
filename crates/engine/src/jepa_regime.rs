@@ -25,6 +25,14 @@ pub struct JepaRegimeSnapshot {
     pub candle_range_atr: f64,
     #[serde(default)]
     pub candle_rel_volume: f64,
+    #[serde(default)]
+    pub fakeout_prob_long: f64,
+    #[serde(default)]
+    pub fakeout_prob_short: f64,
+    #[serde(default)]
+    pub fakeout_veto_long: bool,
+    #[serde(default)]
+    pub fakeout_veto_short: bool,
 }
 
 impl Default for JepaRegimeSnapshot {
@@ -40,6 +48,10 @@ impl Default for JepaRegimeSnapshot {
             candle_body_ratio: 0.0,
             candle_range_atr: 0.0,
             candle_rel_volume: 0.0,
+            fakeout_prob_long: 0.0,
+            fakeout_prob_short: 0.0,
+            fakeout_veto_long: false,
+            fakeout_veto_short: false,
         }
     }
 }
@@ -60,6 +72,13 @@ pub fn evaluate_jepa_regime(bars: &[Bar]) -> Option<JepaRegimeSnapshot> {
     let last_tag = tags.last()?;
 
     let anomaly_alert = last_tag.prediction_error > 1.25;
+    let interval_minutes = if bars.len() >= 2 {
+        let dt = (bars[bars.len() - 1].ts - bars[bars.len() - 2].ts).max(60);
+        ((dt + 30) / 60) as usize
+    } else {
+        5
+    };
+    let fakeout = crate::rust_jepa::evaluate_calibrated_fakeout(bars, interval_minutes);
 
     Some(JepaRegimeSnapshot {
         regime: last_tag.regime.label().to_string(),
@@ -72,5 +91,9 @@ pub fn evaluate_jepa_regime(bars: &[Bar]) -> Option<JepaRegimeSnapshot> {
         candle_body_ratio: (last_tag.body_ratio * 1000.0).round() / 1000.0,
         candle_range_atr: (last_tag.range_atr * 1000.0).round() / 1000.0,
         candle_rel_volume: (last_tag.rel_volume * 1000.0).round() / 1000.0,
+        fakeout_prob_long: (fakeout.prob_long * 1000.0).round() / 1000.0,
+        fakeout_prob_short: (fakeout.prob_short * 1000.0).round() / 1000.0,
+        fakeout_veto_long: fakeout.veto_long,
+        fakeout_veto_short: fakeout.veto_short,
     })
 }

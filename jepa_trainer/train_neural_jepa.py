@@ -710,6 +710,242 @@ def concat_splits(datasets: list[dict], split: str) -> dict[str, object]:
     }
 
 
+def _clip(v: float, lo: float, hi: float) -> float:
+    return lo if v < lo else (hi if v > hi else v)
+
+
+def compute_fakeout_features_and_labels(
+    candles: list[dict],
+    horizon: int = 6,
+    atr_mult: float = 0.85,
+) -> tuple[list[list[float]], list[float], list[float], list[bool], list[bool]]:
+    """Build causal 10-dim bar-state features + outcome-based fakeout labels (pure Python/PyTorch).
+
+    Zero hardcoded fakeout heuristics: labels are derived strictly from what
+    actually happened over the next `horizon` bars (adverse excursion >= atr_mult * ATR
+    without achieving favorable follow-through >= atr_mult * ATR).
+    """
+    n = len(candles)
+    feats: list[list[float]] = [[0.0] * 10 for _ in range(n)]
+    y_long: list[float] = [0.0] * n
+    y_short: list[float] = [0.0] * n
+    mask_long: list[bool] = [False] * n
+    mask_short: list[bool] = [False] * n
+    if n < 30 + horizon:
+        return feats, y_long, y_short, mask_long, mask_short
+
+    opens = [float(c[1]) for c in candles]
+    highs = [float(c[2]) for c in candles]
+    lows = [float(c[3]) for c in candles]
+    closes = [float(c[4]) for c in candles]
+    vols = [float(c[5]) for c in candles]
+
+    tr = [0.0] * n
+    tr[0] = max(highs[0] - lows[0], 1e-9)
+    for i in range(1, n):
+        tr[i] = max(
+            highs[i] - lows[i],
+            abs(highs[i] - closes[i - 1]),
+            abs(lows[i] - closes[i - 1]),
+            1e-9,
+        )
+    atr = [0.0] * n
+    for i in range(n):
+        start = max(0, i - 13)
+        atr[i] = max(sum(tr[start : i + 1]) / (i - start + 1), 1e-9)
+
+    for i in range(20, n):
+        a = atr[i]
+        rng = max(highs[i] - lows[i], 1e-9)
+        body = closes[i] - opens[i]
+        upper_wick = max(0.0, highs[i] - max(opens[i], closes[i]))
+        lower_wick = max(0.0, min(opens[i], closes[i]) - lows[i])
+        avg_vol = max(sum(vols[i - 20 : i]) / 20.0, 1e-9)
+        h20 = max(highs[i - 20 : i + 1])
+        l20 = min(lows[i - 20 : i + 1])
+        pos20 = (closes[i] - l20) / max(h20 - l20, 1e-9) - 0.5
+        mom3 = (closes[i] - closes[i - 3]) / a
+        net10 = abs(closes[i] - closes[i - 10])
+        path10 = sum(abs(closes[k] - closes[k - 1]) for k in range(i - 9, i + 1))
+        eff10 = net10 / max(path10, 1e-9)
+        avg_atr = max(sum(atr[i - 20 : i]) / 20.0, 1e-9)
+        vol_ratio = a / avg_atr - 1.0
+
+        feats[i] = [
+            _clip(body / a, -6.0, 6.0),
+            _clip(upper_wick / rng, 0.0, 1.0),
+            _clip(lower_wick / rng, 0.0, 1.0),
+            _clip(abs(body) / rng, 0.0, 1.0),
+            _clip(math.log1p(max(vols[i], 0.0) / avg_vol), 0.0, 5.0),
+            _clip(rng / a, 0.0, 8.0),
+            _clip(pos20, -0.5, 0.5),
+            _clip(mom3, -8.0, 8.0),
+            _clip(eff10, 0.0, 1.0),
+            _clip(vol_ratio, -2.0, 4.0),
+        ]
+
+        if i + horizon < n:
+            fut_high = max(highs[i + 1 : i + 1 + horizon])
+            fut_low = min(lows[i + 1 : i + 1 + horizon])
+            if body > 0.0 or highs[i] >= max(highs[i - 5 : i]):
+                mask_long[i] = True
+                adverse = (closes[i] - fut_low) >= atr_mult * a
+                favorable = (fut_high - closes[i]) >= atr_mult * a
+                if adverse and not favorable:
+                    y_long[i] = 1.0
+            if body < 0.0 or lows[i] <= min(lows[i - 5 : i]):
+                mask_short[i] = True
+                adverse = (fut_high - closes[i]) >= atr_mult * a
+                favorable = (closes[i] - fut_low) >= atr_mult * a
+                if adverse and not favorable:
+                    y_short[i] = 1.0
+
+    return feats, y_long, y_short, mask_long, mask_short
+
+
+def fit_calibrated_fakeout_head(
+    feats: list[list[float]],
+    labels: list[float],
+    mask: list[bool],
+    device: torch.device,
+    min_precision: float = 0.80,
+    max_fpr: float = 0.10,
+    min_vetoes: int = 5,
+) -> dict:
+    """Train L2-regularized fakeout head on chronological train split, then
+    temperature-scale & precision-calibrate on blind OOS validation split.
+    Abstains (enabled=False) unless OOS precision >= min_precision AND fpr <= max_fpr.
+    """
+    idx = [i for i, m in enumerate(mask) if m]
+    if len(idx) < 80:
+        return {
+            "enabled": False,
+            "threshold": 0.99,
+            "temperature": 1.0,
+            "weights": [0.0] * 10,
+            "bias": 0.0,
+            "mean": [0.0] * 10,
+            "std": [1.0] * 10,
+            "oos_precision": 0.0,
+            "oos_fpr": 0.0,
+            "oos_vetoes": 0,
+            "oos_samples": int(len(idx)),
+        }
+
+    split = int(len(idx) * 0.70)
+    tr_idx, va_idx = idx[:split], idx[split:]
+    x_tr_raw = torch.tensor([feats[i] for i in tr_idx], dtype=torch.float32)
+    y_tr_cpu = torch.tensor([labels[i] for i in tr_idx], dtype=torch.float32)
+    x_va_raw = torch.tensor([feats[i] for i in va_idx], dtype=torch.float32)
+    y_va_cpu = torch.tensor([labels[i] for i in va_idx], dtype=torch.float32)
+
+    mean_t = x_tr_raw.mean(dim=0)
+    std_t = x_tr_raw.std(dim=0, unbiased=False)
+    std_t = torch.where(std_t < 1e-6, torch.ones_like(std_t), std_t)
+
+    x_tr = ((x_tr_raw - mean_t) / std_t).to(device)
+    y_tr = y_tr_cpu.to(device)
+    x_va = ((x_va_raw - mean_t) / std_t).to(device)
+    y_va = y_va_cpu.to(device)
+
+    pos_count = float(y_tr_cpu.sum().item())
+    neg_count = float(len(tr_idx) - pos_count)
+    if pos_count < 5 or neg_count < 5:
+        return {
+            "enabled": False,
+            "threshold": 0.99,
+            "temperature": 1.0,
+            "weights": [0.0] * 10,
+            "bias": 0.0,
+            "mean": [round(float(v), 6) for v in mean_t.tolist()],
+            "std": [round(float(v), 6) for v in std_t.tolist()],
+            "oos_precision": 0.0,
+            "oos_fpr": 0.0,
+            "oos_vetoes": 0,
+            "oos_samples": int(len(va_idx)),
+        }
+
+    head = nn.Linear(10, 1).to(device)
+    nn.init.zeros_(head.weight)
+    nn.init.zeros_(head.bias)
+    opt = torch.optim.AdamW(head.parameters(), lr=3e-2, weight_decay=2e-2)
+    pos_weight = torch.tensor([min(neg_count / max(pos_count, 1.0), 3.0)], device=device)
+    bce = nn.BCEWithLogitsLoss(pos_weight=pos_weight)
+
+    head.train()
+    for _ in range(250):
+        opt.zero_grad(set_to_none=True)
+        loss = bce(head(x_tr).squeeze(-1), y_tr)
+        loss.backward()
+        opt.step()
+
+    head.eval()
+    with torch.no_grad():
+        val_logits = head(x_va).squeeze(-1)
+
+    # Temperature scaling on blind OOS validation split for calibrated probabilities
+    log_temp = torch.zeros(1, device=device, requires_grad=True)
+    t_opt = torch.optim.Adam([log_temp], lr=5e-2)
+    raw_bce = nn.BCEWithLogitsLoss()
+    for _ in range(120):
+        t_opt.zero_grad(set_to_none=True)
+        temp = torch.exp(log_temp).clamp(0.25, 8.0)
+        t_loss = raw_bce(val_logits / temp, y_va)
+        t_loss.backward()
+        t_opt.step()
+
+    temp_val = float(torch.exp(log_temp).clamp(0.25, 8.0).item())
+    with torch.no_grad():
+        probs = torch.sigmoid(val_logits / temp_val).cpu().tolist()
+    y_va_list = y_va_cpu.tolist()
+
+    # Precision-first threshold sweep: abstain unless OOS precision >= 0.80 AND FPR <= 0.10
+    best_th = 0.99
+    best_prec = 0.0
+    best_fpr = 0.0
+    best_vetoes = 0
+    enabled = False
+    n_neg_va = max(sum(1 for y in y_va_list if y == 0.0), 1)
+
+    for step in range(41):
+        th = 0.55 + step * 0.01
+        vetoes = 0
+        tp = 0
+        fp = 0
+        for p, y in zip(probs, y_va_list):
+            if p >= th:
+                vetoes += 1
+                if y == 1.0:
+                    tp += 1
+                else:
+                    fp += 1
+        if vetoes < min_vetoes:
+            continue
+        prec = tp / vetoes
+        fpr = fp / n_neg_va
+        if prec >= min_precision and fpr <= max_fpr:
+            enabled = True
+            best_th = float(th)
+            best_prec = float(prec)
+            best_fpr = float(fpr)
+            best_vetoes = vetoes
+            break
+
+    return {
+        "enabled": enabled,
+        "threshold": round(best_th, 4),
+        "temperature": round(temp_val, 6),
+        "weights": [round(float(v), 6) for v in head.weight[0].detach().cpu().tolist()],
+        "bias": round(float(head.bias[0].detach().cpu().item()), 6),
+        "mean": [round(float(v), 6) for v in mean_t.tolist()],
+        "std": [round(float(v), 6) for v in std_t.tolist()],
+        "oos_precision": round(best_prec, 4),
+        "oos_fpr": round(best_fpr, 4),
+        "oos_vetoes": int(best_vetoes),
+        "oos_samples": int(len(va_idx)),
+    }
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -734,6 +970,7 @@ def main() -> int:
     args.repo_config_dir.mkdir(parents=True, exist_ok=True)
 
     tf_datasets: list[dict] = []
+    tf_candles: dict[str, list[dict]] = {}
     for tf in TIMEFRAMES:
         candles = load_candles_from_sqlite(args.bars_db, tf=tf)
         if len(candles) < args.seq_len + max(HORIZONS) + 16:
@@ -743,6 +980,7 @@ def main() -> int:
                     candles = fetched
             except Exception as exc:
                 print(f"[{tf}] bybit fallback skipped: {exc}", file=sys.stderr)
+        tf_candles[tf] = candles
         ds = prepare_timeframe_samples(tf, candles, args.seq_len)
         if ds is not None:
             tf_datasets.append(ds)
@@ -1051,6 +1289,23 @@ def main() -> int:
             if ds["tf"] == primary_ds["tf"]:
                 primary_out = tf_entry
 
+    # Train precision-first calibrated fakeout heads per timeframe (LONG & SHORT)
+    fakeout_models: dict[str, dict] = {}
+    for tf in TIMEFRAMES:
+        candles = tf_candles.get(tf) or []
+        feats, y_long, y_short, mask_long, mask_short = compute_fakeout_features_and_labels(
+            candles
+        )
+        long_head = fit_calibrated_fakeout_head(feats, y_long, mask_long, device)
+        short_head = fit_calibrated_fakeout_head(feats, y_short, mask_short, device)
+        fakeout_models[tf] = {"long": long_head, "short": short_head}
+        print(
+            f"  [fakeout-head {tf}] LONG enabled={long_head['enabled']} "
+            f"(th={long_head['threshold']}, prec={long_head['oos_precision']:.2%}, fpr={long_head['oos_fpr']:.2%}, n={long_head['oos_vetoes']}) | "
+            f"SHORT enabled={short_head['enabled']} "
+            f"(th={short_head['threshold']}, prec={short_head['oos_precision']:.2%}, fpr={short_head['oos_fpr']:.2%}, n={short_head['oos_vetoes']})"
+        )
+
     assert primary_out is not None
     record = {
         "schema_version": "neural-jepa-capability-v1",
@@ -1066,6 +1321,7 @@ def main() -> int:
             "counterfactual": primary_out["counterfactual"],
         },
         "timeframe_capabilities": timeframe_capabilities,
+        "fakeout_models": fakeout_models,
         "provenance": {
             "source_db_sha256": sha256_file(args.bars_db),
             "encoder": f"DeepTemporalTransformerJEPA-v2({args.num_layers}L-{args.d_model}d-{args.nhead}H-RoPE-SwiGLU)",

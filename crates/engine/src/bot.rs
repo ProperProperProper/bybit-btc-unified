@@ -3953,6 +3953,50 @@ impl PaperTradingBot {
                 }
             }
 
+            // Calibrated JEPA Fakeout Gate (precision-first, abstains unless OOS precision >= 80%).
+            if let Some((veto_long, veto_short, prob_long, prob_short)) = self
+                .jepa_regime
+                .as_ref()
+                .map(|jr| (jr.fakeout_veto_long, jr.fakeout_veto_short, jr.fakeout_prob_long, jr.fakeout_prob_short))
+            {
+                for sig in [alternative_signal.as_mut(), latest_long_signal.as_mut()]
+                    .into_iter()
+                    .flatten()
+                {
+                    if sig.long_signal && veto_long {
+                        sig.buy_signal = false;
+                        sig.long_signal = false;
+                        tracing::warn!(
+                            symbol = %sym,
+                            prob_long,
+                            "BLOCKED_JEPA_FAKEOUT: suppressed LONG entry per calibrated JEPA fakeout head"
+                        );
+                        self.record_execution_block(
+                            &sym,
+                            "LONG",
+                            "ENTRY",
+                            "JEPA_FAKEOUT_GATE",
+                            "BLOCKED_JEPA_FAKEOUT",
+                        );
+                    }
+                    if sig.short_signal && veto_short {
+                        sig.short_signal = false;
+                        tracing::warn!(
+                            symbol = %sym,
+                            prob_short,
+                            "BLOCKED_JEPA_FAKEOUT: suppressed SHORT entry per calibrated JEPA fakeout head"
+                        );
+                        self.record_execution_block(
+                            &sym,
+                            "SHORT",
+                            "ENTRY",
+                            "JEPA_FAKEOUT_GATE",
+                            "BLOCKED_JEPA_FAKEOUT",
+                        );
+                    }
+                }
+            }
+
             let direction_mode =
                 PaperDirectionMode::from_mode_and_params(&configured_mode, &long_params);
             let entry_signal =
@@ -4524,6 +4568,35 @@ impl PaperTradingBot {
             tracing::warn!(%e, "failed to persist bot state");
         }
                     continue;
+                }
+                if let Some((veto, prob)) = self.jepa_regime.as_ref().map(|jr| {
+                    if is_short_mode {
+                        (jr.fakeout_veto_short, jr.fakeout_prob_short)
+                    } else {
+                        (jr.fakeout_veto_long, jr.fakeout_prob_long)
+                    }
+                }) {
+                    if veto {
+                        let dir_label = if is_short_mode { "SHORT" } else { "LONG" };
+                        tracing::warn!(
+                            symbol = %sym,
+                            direction = dir_label,
+                            fakeout_prob = prob,
+                            "BLOCKED_JEPA_FAKEOUT: cancelled pending entry per calibrated JEPA fakeout head"
+                        );
+                        self.record_execution_block(
+                            &sym,
+                            dir_label,
+                            "ENTRY",
+                            "JEPA_FAKEOUT_GATE",
+                            "BLOCKED_JEPA_FAKEOUT",
+                        );
+                        self.pending_entries.remove(&sym);
+                        if let Err(e) = self.persist_state() {
+                            tracing::warn!(%e, "failed to persist bot state");
+                        }
+                        continue;
+                    }
                 }
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
                 let already_traded_bar = !can_act_on_completed_bar(

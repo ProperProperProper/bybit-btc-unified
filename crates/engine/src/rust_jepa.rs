@@ -15,10 +15,216 @@
 //!    in `[0.0, 1.0]`, and classifies the market regime into `"TREND_UP"`,
 //!    `"TREND_DOWN"`, `"VOL_EXPANSION"`, or `"CHOP_NOISE"`.
 
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
+
+use serde::{Deserialize, Serialize};
 use tr_core::Bar;
 use tr_core::indicators::path_signature::{PathSignatureFeatures, compute_path_signature};
 
 const MAX_FEATURE_DIM: usize = 8;
+
+/// Calibrated precision-first fakeout head exported by `train_neural_jepa.py`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct FakeoutDirectionModel {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub threshold: f64,
+    #[serde(default = "default_temp")]
+    pub temperature: f64,
+    #[serde(default)]
+    pub weights: Vec<f64>,
+    #[serde(default)]
+    pub bias: f64,
+    #[serde(default)]
+    pub mean: Vec<f64>,
+    #[serde(default)]
+    pub std: Vec<f64>,
+    #[serde(default)]
+    pub oos_precision: f64,
+    #[serde(default)]
+    pub oos_fpr: f64,
+    #[serde(default)]
+    pub oos_vetoes: usize,
+    #[serde(default)]
+    pub oos_samples: usize,
+}
+
+fn default_temp() -> f64 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct TimeframeFakeoutModels {
+    #[serde(default)]
+    pub long: FakeoutDirectionModel,
+    #[serde(default)]
+    pub short: FakeoutDirectionModel,
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+struct CapabilityFakeoutFile {
+    #[serde(default)]
+    fakeout_models: HashMap<String, TimeframeFakeoutModels>,
+}
+
+/// Per-bar calibrated JEPA fakeout assessment (abstains by default).
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct FakeoutAssessment {
+    pub prob_long: f64,
+    pub prob_short: f64,
+    pub veto_long: bool,
+    pub veto_short: bool,
+}
+
+struct CachedFakeoutModels {
+    path: Option<PathBuf>,
+    mtime: Option<SystemTime>,
+    models: HashMap<String, TimeframeFakeoutModels>,
+}
+
+static FAKEOUT_CACHE: OnceLock<Mutex<CachedFakeoutModels>> = OnceLock::new();
+
+fn load_cached_fakeout_models() -> HashMap<String, TimeframeFakeoutModels> {
+    let candidates = [
+        tr_data::runtime_dir().join("neural_jepa_capability.json"),
+        PathBuf::from("config/neural_jepa_capability.json"),
+    ];
+    let Some(path) = candidates.into_iter().find(|p| p.exists()) else {
+        return HashMap::new();
+    };
+    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
+    let cache = FAKEOUT_CACHE.get_or_init(|| {
+        Mutex::new(CachedFakeoutModels {
+            path: None,
+            mtime: None,
+            models: HashMap::new(),
+        })
+    });
+    let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.path.as_ref() == Some(&path) && guard.mtime == mtime {
+        return guard.models.clone();
+    }
+    if let Ok(raw) = std::fs::read_to_string(&path)
+        && let Ok(parsed) = serde_json::from_str::<CapabilityFakeoutFile>(&raw)
+    {
+        guard.path = Some(path);
+        guard.mtime = mtime;
+        guard.models = parsed.fakeout_models;
+    }
+    guard.models.clone()
+}
+
+fn score_fakeout_direction(model: &FakeoutDirectionModel, x: &[f64; 10]) -> (f64, bool) {
+    if model.weights.len() != 10 || model.mean.len() != 10 || model.std.len() != 10 {
+        return (0.0, false);
+    }
+    let temp = if model.temperature.is_finite() && model.temperature > 0.05 {
+        model.temperature
+    } else {
+        1.0
+    };
+    let mut logit = model.bias;
+    for i in 0..10 {
+        let s = if model.std[i].is_finite() && model.std[i].abs() > 1e-9 {
+            model.std[i]
+        } else {
+            1.0
+        };
+        let z = ((x[i] - model.mean[i]) / s).clamp(-10.0, 10.0);
+        logit += model.weights[i] * z;
+    }
+    let scaled = (logit / temp).clamp(-30.0, 30.0);
+    let prob = 1.0 / (1.0 + (-scaled).exp());
+    let veto = model.enabled && prob.is_finite() && prob >= model.threshold;
+    (prob, veto)
+}
+
+/// Causally evaluates the calibrated JEPA fakeout head on the latest bar.
+/// Strictly zero-latency, deterministic, and abstains (`veto = false`) unless
+/// the OOS-calibrated precision floor was met during training.
+pub fn evaluate_calibrated_fakeout(bars: &[Bar], interval_minutes: usize) -> FakeoutAssessment {
+    let n = bars.len();
+    if n < 21 {
+        return FakeoutAssessment::default();
+    }
+    let tf_key = match interval_minutes {
+        0..=7 => "5m",
+        8..=22 => "15m",
+        _ => "30m",
+    };
+    let models = load_cached_fakeout_models();
+    let Some(tf_models) = models.get(tf_key) else {
+        return FakeoutAssessment::default();
+    };
+
+    let mut tr = vec![0.0_f64; n];
+    tr[0] = (bars[0].high - bars[0].low).max(1e-9);
+    for i in 1..n {
+        tr[i] = (bars[i].high - bars[i].low)
+            .max((bars[i].high - bars[i - 1].close).abs())
+            .max((bars[i].low - bars[i - 1].close).abs())
+            .max(1e-9);
+    }
+    let mut atr = vec![0.0_f64; n];
+    for i in 0..n {
+        let start = i.saturating_sub(13);
+        let sum: f64 = tr[start..=i].iter().sum();
+        atr[i] = (sum / (i - start + 1) as f64).max(1e-9);
+    }
+
+    let i = n - 1;
+    let b = &bars[i];
+    let a = atr[i];
+    let rng = (b.high - b.low).max(1e-9);
+    let body = b.close - b.open;
+    let upper_wick = (b.high - b.open.max(b.close)).max(0.0);
+    let lower_wick = (b.open.min(b.close) - b.low).max(0.0);
+    let avg_vol = (bars[i - 20..i].iter().map(|x| x.volume).sum::<f64>() / 20.0).max(1e-9);
+    let h20 = bars[i - 20..=i]
+        .iter()
+        .map(|x| x.high)
+        .fold(f64::NEG_INFINITY, f64::max);
+    let l20 = bars[i - 20..=i]
+        .iter()
+        .map(|x| x.low)
+        .fold(f64::INFINITY, f64::min);
+    let pos20 = (b.close - l20) / (h20 - l20).max(1e-9) - 0.5;
+    let mom3 = (b.close - bars[i - 3].close) / a;
+    let net10 = (b.close - bars[i - 10].close).abs();
+    let mut path10 = 0.0_f64;
+    for k in (i - 9)..=i {
+        path10 += (bars[k].close - bars[k - 1].close).abs();
+    }
+    let eff10 = net10 / path10.max(1e-9);
+    let avg_atr = (atr[i - 20..i].iter().sum::<f64>() / 20.0).max(1e-9);
+    let vol_ratio = a / avg_atr - 1.0;
+
+    let x = [
+        (body / a).clamp(-6.0, 6.0),
+        (upper_wick / rng).clamp(0.0, 1.0),
+        (lower_wick / rng).clamp(0.0, 1.0),
+        (body.abs() / rng).clamp(0.0, 1.0),
+        (b.volume.max(0.0) / avg_vol).ln_1p().clamp(0.0, 5.0),
+        (rng / a).clamp(0.0, 8.0),
+        pos20.clamp(-0.5, 0.5),
+        mom3.clamp(-8.0, 8.0),
+        eff10.clamp(0.0, 1.0),
+        vol_ratio.clamp(-2.0, 4.0),
+    ];
+
+    let (prob_long, veto_long) = score_fakeout_direction(&tf_models.long, &x);
+    let (prob_short, veto_short) = score_fakeout_direction(&tf_models.short, &x);
+    FakeoutAssessment {
+        prob_long,
+        prob_short,
+        veto_long,
+        veto_short,
+    }
+}
 
 /// Configuration for the pure-Rust Path-Signature Distributional JEPA model.
 #[derive(Debug, Clone, Copy, PartialEq)]
