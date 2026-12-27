@@ -962,10 +962,10 @@ impl PaperTradingBot {
                 // swing periods in this regime and the primary specialist is sparse/stand-down,
                 // activate the complementary Combined Long+Short specialist when flat.
                 if let Some(comp) = playbook.complementary_specialist.as_ref() {
-                    let covers_regime = comp
-                        .target_regimes
-                        .iter()
-                        .any(|r| r.eq_ignore_ascii_case(&regime));
+                    let covers_regime = comp.target_regimes.iter().any(|r| {
+                        crate::jepa_playbook::normalize_regime_label(r)
+                            == crate::jepa_playbook::normalize_regime_label(&regime)
+                    });
                     let primary_is_stand_down = primary_entry
                         .map(|e| !e.recommended_action.eq_ignore_ascii_case("TRADE"))
                         .unwrap_or(true);

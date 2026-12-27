@@ -158,7 +158,7 @@ pub fn load_jepa_regime_playbook(path: &Path) -> Option<JepaRegimePlaybook> {
     serde_json::from_str::<JepaRegimePlaybook>(&raw).ok()
 }
 
-fn normalize_regime_label(label: &str) -> String {
+pub(crate) fn normalize_regime_label(label: &str) -> String {
     let mut out = String::with_capacity(label.len() + 4);
     let mut prev_is_lower_or_digit = false;
     for c in label.trim().chars() {
@@ -603,7 +603,7 @@ fn build_playbook_from_tags(
             let is_covered = |ts: i64| -> bool {
                 primary_intervals.iter().any(|&(s, e)| ts >= s && ts <= e)
             };
-            let mut idx = 0usize;
+            let mut idx = crate::staged_research::STAGED_RESEARCH_WARMUP_START.min(bars.len());
             while idx < bars.len() {
                 if is_covered(bars[idx].ts) {
                     idx += 1;
