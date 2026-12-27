@@ -1980,10 +1980,17 @@ fn run_replay_core(
                             .sum();
                         (sum / (i - start + 1) as f64).max(1e-9)
                     });
+                let hold_start = i.saturating_sub(open.hold_bars.saturating_sub(1));
                 let worst_adv = if is_short {
-                    candles[i].high.max(open.entry_price)
+                    candles[hold_start..=i]
+                        .iter()
+                        .map(|b| b.high)
+                        .fold(open.entry_price, f64::max)
                 } else {
-                    candles[i].low.min(open.entry_price)
+                    candles[hold_start..=i]
+                        .iter()
+                        .map(|b| b.low)
+                        .fold(open.entry_price, f64::min)
                 };
                 let (_, should_cut) = crate::rust_jepa::evaluate_calibrated_fast_exit(
                     interval,

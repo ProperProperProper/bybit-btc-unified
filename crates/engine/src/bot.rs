@@ -4134,8 +4134,9 @@ impl PaperTradingBot {
                         .or_else(|| pos.entry_time.parse::<i64>().ok())
                         .unwrap_or(0);
                     let interval_sec = (self.active_interval.max(1) as i64) * 60;
-                    let bars_held = if entry_ts > 0 && last_bar.ts >= entry_ts {
-                        (((last_bar.ts - entry_ts) / interval_sec) + 1) as usize
+                    let entry_bar_open = (entry_ts / interval_sec) * interval_sec;
+                    let bars_held = if entry_ts > 0 && last_bar.ts >= entry_bar_open {
+                        (((last_bar.ts - entry_bar_open) / interval_sec) + 1) as usize
                     } else {
                         0
                     };
@@ -4147,10 +4148,17 @@ impl PaperTradingBot {
                             .sum::<f64>()
                             / (trend_bars.len() - start).max(1) as f64)
                             .max(1e-9);
+                        let hold_start = trend_bars.len().saturating_sub(bars_held);
                         let worst_adv = if position_is_short {
-                            last_bar.high.max(current_price).max(pos.entry_price)
+                            trend_bars[hold_start..]
+                                .iter()
+                                .map(|b| b.high)
+                                .fold(pos.entry_price.max(current_price), f64::max)
                         } else {
-                            last_bar.low.min(current_price).min(pos.entry_price)
+                            trend_bars[hold_start..]
+                                .iter()
+                                .map(|b| b.low)
+                                .fold(pos.entry_price.min(current_price), f64::min)
                         };
                         let (cut_prob, should_cut) =
                             crate::rust_jepa::evaluate_calibrated_fast_exit(

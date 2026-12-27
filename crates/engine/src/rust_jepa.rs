@@ -189,7 +189,16 @@ pub fn evaluate_calibrated_fast_exit(
     atr: f64,
     bars_held: usize,
 ) -> (f64, bool) {
-    if bars_held == 0 || bars_held > 6 || !atr.is_finite() || atr <= 1e-9 || !entry_price.is_finite() {
+    if bars_held == 0
+        || bars_held > 6
+        || !atr.is_finite()
+        || atr <= 1e-9
+        || !entry_price.is_finite()
+        || !bar_open.is_finite()
+        || !bar_close.is_finite()
+        || !best_fav_price.is_finite()
+        || !worst_adv_price.is_finite()
+    {
         return (0.0, false);
     }
     let sign = if is_short { -1.0 } else { 1.0 };

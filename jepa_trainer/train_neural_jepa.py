@@ -1086,14 +1086,17 @@ def _fit_single_fast_exit_mlp(
             continue
         entry = closes[t]
         outcome = None  # 1.0 = eventual SL loss, 0.0 = eventual TP win
+        exit_bar = n
         for j in range(t + 1, min(t + 11, n)):
             hit_sl = (highs[j] >= entry + bracket) if is_short else (lows[j] <= entry - bracket)
             hit_tp = (lows[j] <= entry - bracket) if is_short else (highs[j] >= entry + bracket)
             if hit_sl and not hit_tp:
                 outcome = 1.0
+                exit_bar = j
                 break
             if hit_tp and not hit_sl:
                 outcome = 0.0
+                exit_bar = j
                 break
         if outcome is None:
             continue
@@ -1102,7 +1105,7 @@ def _fit_single_fast_exit_mlp(
         worst_adv = entry
         for k in range(1, max_bars_held + 1):
             idx = t + k
-            if idx >= n:
+            if idx >= n or idx >= exit_bar:
                 break
             if is_short:
                 best_fav = min(best_fav, lows[idx])
