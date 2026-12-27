@@ -85,6 +85,28 @@ pub struct RegimeSwitchedBacktestSummary {
     pub regimes_traded: Vec<String>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MissedOpportunityWindow {
+    pub start_ts: i64,
+    pub end_ts: i64,
+    pub bar_count: usize,
+    pub price_swing_pct: f64,
+    pub dominant_regime: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ComplementarySpecialist {
+    pub candidate_id: String,
+    pub trade_count: usize,
+    pub win_rate: f64,
+    pub incremental_net_pnl: f64,
+    pub profit_factor: f64,
+    pub covered_windows: usize,
+    pub target_regimes: Vec<String>,
+    pub long_params: AlternativeGridParams,
+    pub short_params: AlternativeGridParams,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JepaRegimePlaybook {
     #[serde(default)]
@@ -101,6 +123,10 @@ pub struct JepaRegimePlaybook {
     pub regimes: Vec<RegimePlaybookEntry>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub regime_switched_backtest: Option<RegimeSwitchedBacktestSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missed_opportunity_windows: Vec<MissedOpportunityWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub complementary_specialist: Option<ComplementarySpecialist>,
 }
 
 impl JepaRegimePlaybook {
@@ -352,6 +378,7 @@ fn compute_profit_factor(gross_profit: f64, gross_loss: f64) -> f64 {
 
 fn build_playbook_from_tags(
     tags: &[JepaBarTag],
+    candles: Option<&[Bar]>,
     interval_minutes: usize,
     report: &StagedResearchReport,
     extra_candidates: &[(String, AlternativeGridParams, AlternativeGridParams, Vec<Trade>)],
@@ -558,11 +585,171 @@ fn build_playbook_from_tags(
     let mut gross_loss = 0.0f64;
     let mut regimes_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
+    let mut primary_intervals: Vec<(i64, i64)> = Vec::new();
+    let mut accepted_routed: Vec<(i64, i64, f64, bool, String)> = Vec::new();
     for (et, xt, pnl, is_short, reg_label) in routed_trades {
         if et < last_exit_ts || !pnl.is_finite() {
             continue;
         }
         last_exit_ts = xt.max(et);
+        primary_intervals.push((et, xt.max(et)));
+        accepted_routed.push((et, xt, pnl, is_short, reg_label));
+    }
+
+    // Detect untraded "missed opportunity" swing windows where primary playbook was flat.
+    let mut missed_opportunity_windows: Vec<MissedOpportunityWindow> = Vec::new();
+    if let Some(bars) = candles {
+        if bars.len() == tags.len() && !bars.is_empty() {
+            let is_covered = |ts: i64| -> bool {
+                primary_intervals.iter().any(|&(s, e)| ts >= s && ts <= e)
+            };
+            let mut idx = 0usize;
+            while idx < bars.len() {
+                if is_covered(bars[idx].ts) {
+                    idx += 1;
+                    continue;
+                }
+                let start = idx;
+                let mut min_low = bars[idx].low;
+                let mut max_high = bars[idx].high;
+                let mut reg_counts: HashMap<JepaRegime, usize> = HashMap::new();
+                while idx < bars.len() && !is_covered(bars[idx].ts) {
+                    if bars[idx].low < min_low {
+                        min_low = bars[idx].low;
+                    }
+                    if bars[idx].high > max_high {
+                        max_high = bars[idx].high;
+                    }
+                    *reg_counts.entry(tags[idx].regime).or_insert(0) += 1;
+                    idx += 1;
+                }
+                let bar_count = idx - start;
+                let swing_pct = if min_low > 0.0 {
+                    ((max_high - min_low) / min_low) * 100.0
+                } else {
+                    0.0
+                };
+                if bar_count >= 24 && swing_pct >= 1.0 {
+                    let dominant = reg_counts
+                        .into_iter()
+                        .max_by_key(|&(_, c)| c)
+                        .map(|(r, _)| r.label().to_string())
+                        .unwrap_or_else(|| "Mean-Reverting".to_string());
+                    missed_opportunity_windows.push(MissedOpportunityWindow {
+                        start_ts: bars[start].ts,
+                        end_ts: bars[idx - 1].ts,
+                        bar_count,
+                        price_swing_pct: swing_pct,
+                        dominant_regime: dominant,
+                    });
+                }
+            }
+        }
+    }
+
+    // Score Combined Long+Short candidates strictly on non-overlapping trades inside
+    // missed opportunity windows to find a complementary specialist.
+    let mut complementary_specialist: Option<ComplementarySpecialist> = None;
+    let mut comp_trades_to_merge: Vec<(i64, i64, f64, bool, String)> = Vec::new();
+    if !missed_opportunity_windows.is_empty() {
+        let mut best_comp: Option<(ComplementarySpecialist, Vec<(i64, i64, f64, bool, String)>)> =
+            None;
+        for (cand_id, long_p, short_opt, trades) in &candidates {
+            let Some(short_p) = short_opt.as_ref() else {
+                continue;
+            };
+            let mut inc_trades: Vec<(i64, i64, f64, bool, String)> = Vec::new();
+            let mut covered_win_indices: std::collections::BTreeSet<usize> =
+                std::collections::BTreeSet::new();
+            let mut target_regimes_set: std::collections::BTreeSet<String> =
+                std::collections::BTreeSet::new();
+            let mut inc_wins = 0usize;
+            let mut inc_net = 0.0f64;
+            let mut inc_gp = 0.0f64;
+            let mut inc_gl = 0.0f64;
+
+            for t in *trades {
+                let et = parse_trade_ts(&t.entry_time);
+                if et <= 0 {
+                    continue;
+                }
+                let xt = parse_trade_ts(&t.exit_time).max(et);
+                if !t.net_pnl.is_finite() {
+                    continue;
+                }
+                // Must not overlap any primary trade.
+                if primary_intervals.iter().any(|&(ps, pe)| et <= pe && xt >= ps) {
+                    continue;
+                }
+                // Must fall inside a detected missed-opportunity window.
+                let Some((w_idx, win)) = missed_opportunity_windows
+                    .iter()
+                    .enumerate()
+                    .find(|(_, w)| et >= w.start_ts && et <= w.end_ts)
+                else {
+                    continue;
+                };
+                covered_win_indices.insert(w_idx);
+                target_regimes_set.insert(win.dominant_regime.clone());
+                let is_short = t
+                    .strategy_snapshot
+                    .as_ref()
+                    .map(|s| matches!(s.params.direction, crate::model::TradeDirection::Short))
+                    .unwrap_or(false);
+                if t.net_pnl > 0.0 {
+                    inc_wins += 1;
+                    inc_gp += t.net_pnl;
+                } else {
+                    inc_gl += t.net_pnl.abs();
+                }
+                inc_net += t.net_pnl;
+                inc_trades.push((et, xt, t.net_pnl, is_short, win.dominant_regime.clone()));
+            }
+
+            if inc_trades.len() >= 2 && inc_net > 0.0 {
+                let wr = (inc_wins as f64 / inc_trades.len() as f64) * 100.0;
+                if wr >= 50.0 {
+                    let pf = compute_profit_factor(inc_gp, inc_gl);
+                    let spec = ComplementarySpecialist {
+                        candidate_id: cand_id.clone(),
+                        trade_count: inc_trades.len(),
+                        win_rate: wr,
+                        incremental_net_pnl: inc_net,
+                        profit_factor: pf,
+                        covered_windows: covered_win_indices.len(),
+                        target_regimes: target_regimes_set.into_iter().collect(),
+                        long_params: long_p.clone(),
+                        short_params: short_p.clone(),
+                    };
+                    let better = match best_comp.as_ref() {
+                        None => true,
+                        Some((cur, _)) => spec
+                            .incremental_net_pnl
+                            .total_cmp(&cur.incremental_net_pnl)
+                            .then_with(|| spec.trade_count.cmp(&cur.trade_count))
+                            .is_gt(),
+                    };
+                    if better {
+                        best_comp = Some((spec, inc_trades));
+                    }
+                }
+            }
+        }
+        if let Some((spec, trades)) = best_comp {
+            complementary_specialist = Some(spec);
+            comp_trades_to_merge = trades;
+        }
+    }
+
+    // Merge primary + complementary non-overlapping trades chronologically for causal replay.
+    accepted_routed.extend(comp_trades_to_merge);
+    accepted_routed.sort_by_key(|t| (t.0, t.1));
+    let mut replay_last_exit = i64::MIN;
+    for (et, xt, pnl, is_short, reg_label) in accepted_routed {
+        if et < replay_last_exit || !pnl.is_finite() {
+            continue;
+        }
+        replay_last_exit = xt.max(et);
         trade_count += 1;
         if is_short {
             short_trades += 1;
@@ -619,6 +806,8 @@ fn build_playbook_from_tags(
         expected_remaining_bars,
         regimes,
         regime_switched_backtest,
+        missed_opportunity_windows,
+        complementary_specialist,
     }
 }
 
@@ -629,7 +818,7 @@ pub fn build_jepa_regime_playbook(
     report: &StagedResearchReport,
 ) -> JepaRegimePlaybook {
     let tags = tag_candles_jepa(candles);
-    build_playbook_from_tags(&tags, interval_minutes, report, &[])
+    build_playbook_from_tags(&tags, Some(candles), interval_minutes, report, &[])
 }
 
 /// Builds the complete JEPA Regime Playbook evaluating both the current run's
@@ -642,7 +831,7 @@ pub fn build_jepa_regime_playbook_with_candidates(
     extra_candidates: &[(String, AlternativeGridParams, AlternativeGridParams, Vec<Trade>)],
 ) -> JepaRegimePlaybook {
     let tags = tag_candles_jepa(candles);
-    build_playbook_from_tags(&tags, interval_minutes, report, extra_candidates)
+    build_playbook_from_tags(&tags, Some(candles), interval_minutes, report, extra_candidates)
 }
 
 /// Persists a `JepaRegimePlaybook` as pretty-printed JSON to `path`.
@@ -825,7 +1014,7 @@ mod tests {
             make_trade(4000, -8.0),
         ];
         let report = make_report_with_trades(trades);
-        let playbook = build_playbook_from_tags(&tags, 30, &report, &[]);
+        let playbook = build_playbook_from_tags(&tags, None, 30, &report, &[]);
 
         let up_entry = playbook
             .regimes

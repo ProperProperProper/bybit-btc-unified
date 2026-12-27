@@ -949,10 +949,60 @@ impl PaperTradingBot {
         let Some(regime) = self.jepa_regime.as_ref().map(|r| r.regime.clone()) else {
             return;
         };
-        // 1. Prefer the JEPA-confirmed playbook specialist for this regime.
+        // 1. Prefer the JEPA-confirmed playbook specialist (or complementary
+        //    missed-period specialist when it covers this regime with more trades).
         if let Some(playbook) = self.cached_jepa_playbook.as_ref() {
             if playbook.interval_minutes == 0 || playbook.interval_minutes == self.active_interval {
-                if let Some(entry) = playbook.entry_for_regime(&regime) {
+                let primary_entry = playbook.entry_for_regime(&regime);
+                let primary_trades = primary_entry
+                    .and_then(|e| e.specialist.as_ref())
+                    .map(|s| s.trade_count)
+                    .unwrap_or(0);
+                // If JEPA confirmed a complementary specialist specifically for missed
+                // swing periods in this regime and the primary specialist is sparse/stand-down,
+                // activate the complementary Combined Long+Short specialist when flat.
+                if let Some(comp) = playbook.complementary_specialist.as_ref() {
+                    let covers_regime = comp
+                        .target_regimes
+                        .iter()
+                        .any(|r| r.eq_ignore_ascii_case(&regime));
+                    let primary_is_stand_down = primary_entry
+                        .map(|e| !e.recommended_action.eq_ignore_ascii_case("TRADE"))
+                        .unwrap_or(true);
+                    if covers_regime && (primary_is_stand_down || comp.trade_count > primary_trades)
+                    {
+                        if let (Ok(mut long_p), Ok(mut short_p)) = (
+                            serde_json::to_value(&comp.long_params)
+                                .and_then(serde_json::from_value::<AlternativeGridParams>),
+                            serde_json::to_value(&comp.short_params)
+                                .and_then(serde_json::from_value::<AlternativeGridParams>),
+                        ) {
+                            long_p.direction = TradeDirection::Combined;
+                            short_p.direction = TradeDirection::Combined;
+                            if long_p.validate_for_promotion().is_ok()
+                                && short_p.validate_for_promotion().is_ok()
+                            {
+                                if self.active_alternative_params.as_ref() != Some(&long_p)
+                                    || self.active_short_alternative_params.as_ref()
+                                        != Some(&short_p)
+                                {
+                                    tracing::info!(
+                                        regime = %regime,
+                                        candidate = %comp.candidate_id,
+                                        interval = self.active_interval,
+                                        incremental_pnl = comp.incremental_net_pnl,
+                                        trades = comp.trade_count,
+                                        "JEPA complementary missed-period specialist activated"
+                                    );
+                                    self.active_alternative_params = Some(long_p);
+                                    self.active_short_alternative_params = Some(short_p);
+                                }
+                                return;
+                            }
+                        }
+                    }
+                }
+                if let Some(entry) = primary_entry {
                     if entry.recommended_action.eq_ignore_ascii_case("TRADE") {
                         if let (Some(raw_long), Some(spec)) =
                             (entry.best_params.as_ref(), entry.specialist.as_ref())
