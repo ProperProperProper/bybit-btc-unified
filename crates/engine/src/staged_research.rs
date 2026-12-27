@@ -497,83 +497,135 @@ fn optimize_combined_long_short(
     let mut best_long: Option<&StagedCandidateReport> = None;
     let mut best_short: Option<&StagedCandidateReport> = None;
 
+    let mut long_ranked: Vec<(&StagedCandidateReport, f64)> = Vec::new();
+    let mut short_ranked: Vec<(&StagedCandidateReport, f64)> = Vec::new();
     for cand in all_candidates {
         let res = &cand.result;
         if res.total_trades == 0 || !res.total_return_pct.is_finite() {
             continue;
         }
         let score = risk_adjusted_score(res);
+        if !score.is_finite() {
+            continue;
+        }
         match cand.params.direction {
-            crate::model::TradeDirection::Long => {
-                if best_long.is_none_or(|b| risk_adjusted_score(&b.result) < score) {
-                    best_long = Some(cand);
-                }
-            }
-            crate::model::TradeDirection::Short => {
-                if best_short.is_none_or(|b| risk_adjusted_score(&b.result) < score) {
-                    best_short = Some(cand);
-                }
-            }
+            crate::model::TradeDirection::Long => long_ranked.push((cand, score)),
+            crate::model::TradeDirection::Short => short_ranked.push((cand, score)),
             crate::model::TradeDirection::Combined => {}
         }
     }
+    long_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
+    short_ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
 
-    let (long_cand, short_cand) = (best_long?, best_short?);
+    let long_cand = long_ranked.first().map(|(c, _)| *c)?;
+    let short_cand = short_ranked.first().map(|(c, _)| *c)?;
+
+    let merge_distinct_entries =
+        |ranked: &[(&StagedCandidateReport, f64)], max_entries: usize| -> AlternativeGridParams {
+            let mut merged = ranked[0].0.params.clone();
+            let mut seen_discriminants = std::collections::HashSet::new();
+            for e in &merged.entries {
+                seen_discriminants.insert(std::mem::discriminant(e));
+            }
+            for (cand, _) in ranked.iter().skip(1) {
+                if merged.entries.len() >= max_entries {
+                    break;
+                }
+                if cand.result.total_return_pct <= 0.0 || cand.result.contains_liquidation() {
+                    continue;
+                }
+                for e in &cand.params.entries {
+                    if merged.entries.len() >= max_entries {
+                        break;
+                    }
+                    if seen_discriminants.insert(std::mem::discriminant(e)) {
+                        merged.entries.push(*e);
+                    }
+                }
+            }
+            merged
+        };
+
+    let mut candidate_pairs: Vec<(AlternativeGridParams, AlternativeGridParams)> = vec![(
+        long_cand.params.clone(),
+        short_cand.params.clone(),
+    )];
+    for max_entries in [2usize, 3usize] {
+        let ens_long = merge_distinct_entries(&long_ranked, max_entries);
+        let ens_short = merge_distinct_entries(&short_ranked, max_entries);
+        if ens_long.entries.len() > 1 || ens_short.entries.len() > 1 {
+            candidate_pairs.push((ens_long, ens_short));
+        }
+    }
+
     const ALLOC_GRID: [(f64, f64); 1] = [(0.95, 0.95)];
 
-    let mut best: Option<(bool, bool, f64, f64, f64, BacktestResult)> = None;
-    for (long_alloc, short_alloc) in ALLOC_GRID {
-        let combined_params = crate::alternative_grid::CombinedLongShortParams {
-            long: long_cand.params.clone(),
-            short: short_cand.params.clone(),
-            long_allocation: long_alloc,
-            short_allocation: short_alloc,
-        };
-        if let Ok(result) = crate::alternative_grid::run_combined_long_short_replay_range(
-            symbol,
-            interval_minutes,
-            window,
-            combined_params,
-            config.capital,
-            config.slippage_bps,
-            config.commission,
-            config.warmup_start,
-            window.len(),
-            None,
-        ) {
-            let eligible = crate::model::is_promotion_eligible(&result)
-                && result.trades.len() >= crate::model::MIN_BACKTEST_TRADES;
-            let has_both_legs = combined_result_has_both_legs(&result);
-            let score = risk_adjusted_score(&result);
-            let is_better = best.as_ref().is_none_or(
-                |(best_eligible, best_both, best_score, _, _, _)| {
-                    (eligible && !*best_eligible)
-                        || (eligible == *best_eligible
-                            && ((has_both_legs && !*best_both)
-                                || (has_both_legs == *best_both && score > *best_score)))
-                },
-            );
-            if is_better {
-                best = Some((
-                    eligible,
-                    has_both_legs,
-                    score,
-                    long_alloc,
-                    short_alloc,
-                    result,
-                ));
+    let mut best: Option<(
+        bool,
+        bool,
+        f64,
+        f64,
+        f64,
+        AlternativeGridParams,
+        AlternativeGridParams,
+        BacktestResult,
+    )> = None;
+    for (cand_long, cand_short) in candidate_pairs {
+        for (long_alloc, short_alloc) in ALLOC_GRID {
+            let combined_params = crate::alternative_grid::CombinedLongShortParams {
+                long: cand_long.clone(),
+                short: cand_short.clone(),
+                long_allocation: long_alloc,
+                short_allocation: short_alloc,
+            };
+            if let Ok(result) = crate::alternative_grid::run_combined_long_short_replay_range(
+                symbol,
+                interval_minutes,
+                window,
+                combined_params,
+                config.capital,
+                config.slippage_bps,
+                config.commission,
+                config.warmup_start,
+                window.len(),
+                None,
+            ) {
+                let eligible = crate::model::is_promotion_eligible(&result)
+                    && result.trades.len() >= crate::model::MIN_BACKTEST_TRADES;
+                let has_both_legs = combined_result_has_both_legs(&result);
+                let score = risk_adjusted_score(&result);
+                let is_better = best.as_ref().is_none_or(
+                    |(best_eligible, best_both, best_score, _, _, _, _, _)| {
+                        (eligible && !*best_eligible)
+                            || (eligible == *best_eligible
+                                && ((has_both_legs && !*best_both)
+                                    || (has_both_legs == *best_both && score > *best_score)))
+                    },
+                );
+                if is_better {
+                    best = Some((
+                        eligible,
+                        has_both_legs,
+                        score,
+                        long_alloc,
+                        short_alloc,
+                        cand_long.clone(),
+                        cand_short.clone(),
+                        result,
+                    ));
+                }
             }
         }
     }
 
-    let (_, _, _, long_allocation, short_allocation, initial_result) = best?;
+    let (_, _, _, long_allocation, short_allocation, best_long_params, best_short_params, initial_result) = best?;
     let (long_params, short_params, result) = fine_tune_combined_winner(
         symbol,
         interval_minutes,
         window,
         config,
-        long_cand.params.clone(),
-        short_cand.params.clone(),
+        best_long_params,
+        best_short_params,
         long_allocation,
         short_allocation,
         initial_result,
