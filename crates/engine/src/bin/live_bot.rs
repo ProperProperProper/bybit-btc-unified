@@ -434,13 +434,20 @@ fn append_audit_event(config_root: &std::path::Path, event_type: &str, payload: 
         "event": event_type,
         "data": payload
     });
-    let _ = std::fs::create_dir_all(config_root);
-    if let Ok(mut f) = std::fs::OpenOptions::new()
+    if let Err(e) = std::fs::create_dir_all(config_root) {
+        eprintln!("[live_bot] failed to create audit dir {}: {e}", config_root.display());
+    }
+    match std::fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(audit_log_path(config_root))
     {
-        let _ = writeln!(f, "{line}");
+        Ok(mut f) => {
+            if let Err(e) = writeln!(f, "{line}") {
+                eprintln!("[live_bot] failed to write audit event: {e}");
+            }
+        }
+        Err(e) => eprintln!("[live_bot] failed to open audit log: {e}"),
     }
     println!("[{ts_iso}] [{event_type}] {payload}");
 }

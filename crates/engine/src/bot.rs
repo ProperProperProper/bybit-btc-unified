@@ -889,7 +889,9 @@ impl PaperTradingBot {
             let prev = sys.active_symbols.clone();
             bot.ensure_open_positions_in_list(&mut sys.active_symbols);
             if sys.active_symbols != prev {
-                let _ = save_trading_system(&bot.config_root, &sys);
+                if let Err(e) = save_trading_system(&bot.config_root, &sys) {
+                    tracing::warn!(%e, "failed to save trading system active_symbols");
+                }
             }
         }
         bot.start_persisted_market_feed();
@@ -1675,7 +1677,9 @@ impl PaperTradingBot {
         if excess > 0 {
             self.execution_audit_events.drain(..excess);
         }
-        let _ = self.persist_state();
+        if let Err(e) = self.persist_state() {
+            tracing::warn!(%e, "failed to persist bot state");
+        }
     }
 
     fn install_paper_orders(
@@ -2309,7 +2313,9 @@ impl PaperTradingBot {
                 run_id: fallback.run_id.clone(),
                 updated_at: chrono::Utc::now().to_rfc3339(),
             };
-            let _ = save_symbol_strategy(&self.config_root, &persisted);
+            if let Err(e) = save_symbol_strategy(&self.config_root, &persisted) {
+                tracing::warn!(%e, "failed to save symbol strategy");
+            }
         } else {
             // No valid combined strategy available yet; keep Combined direction and wait for backtester.
             self.active_params.direction = TradeDirection::Combined;
@@ -2344,7 +2350,9 @@ impl PaperTradingBot {
             if !sys.active_symbols.contains(&normalized) {
                 sys.active_symbols.push(normalized.clone());
             }
-            let _ = save_trading_system(&self.config_root, &sys);
+            if let Err(e) = save_trading_system(&self.config_root, &sys) {
+                tracing::warn!(%e, "failed to save trading system");
+            }
         }
 
         self.reload_config()?;
@@ -2573,7 +2581,9 @@ impl PaperTradingBot {
             if let Ok(mut cache) =
                 tr_data::BarCache::open(runtime_dir(&self.config_root).join("bars.sqlite3"))
             {
-                let _ = cache.save_active_universe(&filtered);
+                if let Err(e) = cache.save_active_universe(&filtered) {
+                    tracing::warn!(%e, "failed to save active universe cache");
+                }
             }
             self.active_universe_count = filtered.len();
             self.last_discovery_ts = Some(now_ts);
@@ -3089,7 +3099,9 @@ impl PaperTradingBot {
                         format!("PAPER RUNNING: research recovery failed; retrying — {error:#}");
                     tracing::warn!(%error, "transient research recovery failed; paper execution remains running");
                 }
-                let _ = self.persist_state();
+                if let Err(e) = self.persist_state() {
+            tracing::warn!(%e, "failed to persist bot state");
+        }
             }
         }
         let completed = self.optimization_runtime.completed.load(Ordering::Acquire);
@@ -4409,7 +4421,9 @@ impl PaperTradingBot {
                             "BLOCKED_SHORT_IN_UPTREND",
                         );
                         self.pending_entries.remove(&sym);
-                        let _ = self.persist_state();
+                        if let Err(e) = self.persist_state() {
+            tracing::warn!(%e, "failed to persist bot state");
+        }
                         continue;
                     }
                 }
@@ -4436,7 +4450,9 @@ impl PaperTradingBot {
                             "BLOCKED_LONG_IN_DOWNTREND",
                         );
                         self.pending_entries.remove(&sym);
-                        let _ = self.persist_state();
+                        if let Err(e) = self.persist_state() {
+            tracing::warn!(%e, "failed to persist bot state");
+        }
                         continue;
                     }
                 }
@@ -4459,7 +4475,9 @@ impl PaperTradingBot {
                         "BLOCKED_WEAK_CANDLE",
                     );
                     self.pending_entries.remove(&sym);
-                    let _ = self.persist_state();
+                    if let Err(e) = self.persist_state() {
+            tracing::warn!(%e, "failed to persist bot state");
+        }
                     continue;
                 }
                 let pending_climax_exhaustion = self.jepa_regime.as_ref().map_or_else(
@@ -4481,7 +4499,9 @@ impl PaperTradingBot {
                         "BLOCKED_CLIMAX_EXHAUSTION",
                     );
                     self.pending_entries.remove(&sym);
-                    let _ = self.persist_state();
+                    if let Err(e) = self.persist_state() {
+            tracing::warn!(%e, "failed to persist bot state");
+        }
                     continue;
                 }
                 if let Some(stand_down_regime) = self.active_jepa_playbook_stand_down_regime() {
@@ -4500,7 +4520,9 @@ impl PaperTradingBot {
                         "BLOCKED_REGIME_STAND_DOWN",
                     );
                     self.pending_entries.remove(&sym);
-                    let _ = self.persist_state();
+                    if let Err(e) = self.persist_state() {
+            tracing::warn!(%e, "failed to persist bot state");
+        }
                     continue;
                 }
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);

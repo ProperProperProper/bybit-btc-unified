@@ -527,7 +527,9 @@ impl PaperTradingRunner {
                         bot.running = false;
                         bot.status_message = format!("FAIL-CLOSED STARTUP RECONCILIATION: {error}");
                         tracing::error!(%error, "Bybit position reconciliation failed; paper engine remains stopped");
-                        let _ = bot.persist_state();
+                        if let Err(persist_err) = bot.persist_state() {
+                            tracing::warn!(%persist_err, "failed to persist bot state after reconciliation failure");
+                        }
                     } else if bot.running {
                         // Do not launch the expensive research worker before the
                         // paper loop has published its first tick.  Startup

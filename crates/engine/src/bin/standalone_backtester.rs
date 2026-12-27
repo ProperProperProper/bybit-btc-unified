@@ -587,12 +587,14 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                 &candles,
                             );
                             let bag_path = strategy_bag_path(&db);
-                            let _ = tr_engine::jepa_analyzer::update_strategy_bag_with_short(
+                            if let Err(e) = tr_engine::jepa_analyzer::update_strategy_bag_with_short(
                                 &bag_path,
                                 &analysis,
                                 &combined_candidate,
                                 Some(&cls.short_params),
-                            );
+                            ) {
+                                eprintln!("[backtester] failed to update strategy bag: {e}");
+                            }
                             let dominant_regime = analysis
                                 .regime_counts
                                 .iter()
