@@ -1,0 +1,14 @@
+# My JEPA Trader (`bybit-btc-unified`)
+
+> Open-source, deterministic, regime-aware crypto trading engine built in Rust and PyTorch (Apple Silicon MPS), combining Pure-Rust JEPA (causal Depth-2 Path Signatures, Lévy Area, ridge regression) with daily-retrained Neural JEPA, OOS-calibrated Fakeout/Fast-Exit gates, a 30,000-combo/5-min staged backtester, and fail-closed live guardrails.
+
+## Primary Documentation
+- [Full Technical Manual (Web)](https://properproperproper.github.io/bybit-btc-unified/): Complete 12-chapter engineering manual & reference.
+- [LLM Concise Reference (Markdown)](https://properproperproper.github.io/bybit-btc-unified/llm.md): Compact machine-readable architecture, invariants, and service summary.
+- [Apple Silicon macOS Setup Guide](https://github.com/ProperProperProper/bybit-btc-unified/blob/main/SETUP_MAC_SILICON.md): Exact 24/7 macOS arm64 + LaunchAgents reproduction guide.
+- [Architecture Map](https://properproperproper.github.io/bybit-btc-unified/ARCHITECTURE_MAP.md): Process topology, ports, and shared runtime state.
+- [Full PDF Manual](https://properproperproper.github.io/bybit-btc-unified/thesis_paper.pdf): 6x9 print-formatted PDF of the complete manual.
+
+## Source & Sponsorship
+- [GitHub Repository](https://github.com/ProperProperProper/bybit-btc-unified)
+- [GitHub Sponsors](https://github.com/sponsors/ProperProperProper)
