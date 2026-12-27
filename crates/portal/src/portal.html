@@ -1654,7 +1654,7 @@ async function loadPaper() {
     kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
     kvCard('Paper Balance', fmtUsd(d.paper_balance)),
     kvCard('Realized PnL', fmtUsd(realizedPnl), realizedPnl >= 0 ? 'ok' : 'err'),
-    kvCard('Unrealized PnL', mark !== null ? fmtUsd(unrealizedPnl) : '--', unrealizedPnl >= 0 ? 'ok' : 'err'),
+    kvCard('Unrealized PnL', posList.length > 0 && mark !== null ? fmtUsd(unrealizedPnl) : 'Flat', posList.length > 0 ? (unrealizedPnl >= 0 ? 'ok' : 'err') : undefined),
     kvCard('Interval', d.active_interval ? d.active_interval + 'm' : '--'),
     kvCard('Open Positions', posList.length),
     kvCard('Total Trades', trades.length),
