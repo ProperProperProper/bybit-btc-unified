@@ -73,6 +73,19 @@ impl RegimePlaybookEntry {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct RegimeSwitchedBacktestSummary {
+    pub trade_count: usize,
+    pub long_trades: usize,
+    pub short_trades: usize,
+    pub win_rate: f64,
+    pub net_pnl: f64,
+    pub total_return_pct: f64,
+    pub max_drawdown_pct: f64,
+    pub profit_factor: f64,
+    pub regimes_traded: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct JepaRegimePlaybook {
     #[serde(default)]
     pub generated_at_ts: i64,
@@ -86,6 +99,8 @@ pub struct JepaRegimePlaybook {
     pub expected_remaining_bars: f64,
     #[serde(default, alias = "entries")]
     pub regimes: Vec<RegimePlaybookEntry>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub regime_switched_backtest: Option<RegimeSwitchedBacktestSummary>,
 }
 
 impl JepaRegimePlaybook {
@@ -372,7 +387,7 @@ fn build_playbook_from_tags(
         (RegimeStrategySpecialist, AlternativeGridParams),
     > = HashMap::new();
 
-    for (cand_id, params, short_params, trades) in candidates {
+    for (cand_id, params, short_params, trades) in &candidates {
         let regime_scores = score_trades_by_regime(trades, tags, &ts_to_idx);
         for (regime, (trade_count, win_count, net_pnl, gross_profit, gross_loss)) in regime_scores {
             if trade_count == 0 {
@@ -471,6 +486,114 @@ fn build_playbook_from_tags(
         });
     }
 
+    // Compute causal, non-overlapping Regime-Switched Backtest Replay across all TRADE regimes
+    let mut routed_trades: Vec<(i64, i64, f64, bool, String)> = Vec::new();
+    let max_gap = tags
+        .windows(2)
+        .map(|w| (w[1].ts - w[0].ts).abs())
+        .filter(|&d| d > 0)
+        .min()
+        .unwrap_or(900)
+        .saturating_mul(2);
+    for entry in &regimes {
+        if entry.is_stand_down() {
+            continue;
+        }
+        let Some(spec) = entry.specialist.as_ref() else {
+            continue;
+        };
+        if let Some((_, _, _, trades)) = candidates.iter().find(|(id, _, _, _)| id == &spec.candidate_id) {
+            for tr in *trades {
+                let Ok(et) = tr.entry_time.parse::<i64>() else {
+                    continue;
+                };
+                let xt = tr.exit_time.parse::<i64>().unwrap_or(et);
+                let tag_opt = ts_to_idx.get(&et).map(|&idx| &tags[idx]).or_else(|| {
+                    tags.iter()
+                        .min_by_key(|t| (t.ts - et).abs())
+                        .filter(|t| (t.ts - et).abs() <= max_gap)
+                });
+                if let Some(tag) = tag_opt
+                    && normalize_regime_label(tag.regime.label())
+                        == normalize_regime_label(&entry.regime)
+                {
+                    let is_short = tr
+                        .strategy_snapshot
+                        .as_ref()
+                        .is_some_and(|s| s.params.direction == crate::model::TradeDirection::Short);
+                    routed_trades.push((et, xt, tr.net_pnl, is_short, entry.regime.clone()));
+                }
+            }
+        }
+    }
+    routed_trades.sort_by_key(|(et, xt, _, _, _)| (*et, *xt));
+
+    let mut equity = 100.0f64;
+    let mut peak = 100.0f64;
+    let mut max_dd_pct = 0.0f64;
+    let mut last_exit_ts = i64::MIN;
+    let mut trade_count = 0usize;
+    let mut long_trades = 0usize;
+    let mut short_trades = 0usize;
+    let mut wins = 0usize;
+    let mut gross_profit = 0.0f64;
+    let mut gross_loss = 0.0f64;
+    let mut regimes_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+
+    for (et, xt, pnl, is_short, reg_label) in routed_trades {
+        if et < last_exit_ts || !pnl.is_finite() {
+            continue;
+        }
+        last_exit_ts = xt.max(et);
+        trade_count += 1;
+        if is_short {
+            short_trades += 1;
+        } else {
+            long_trades += 1;
+        }
+        if pnl > 0.0 {
+            wins += 1;
+            gross_profit += pnl;
+        } else {
+            gross_loss += pnl.abs();
+        }
+        equity += pnl;
+        if equity > peak {
+            peak = equity;
+        }
+        if peak > 0.0 {
+            let dd = ((peak - equity) / peak) * 100.0;
+            if dd > max_dd_pct {
+                max_dd_pct = dd;
+            }
+        }
+        regimes_set.insert(reg_label);
+    }
+
+    let regime_switched_backtest = if trade_count > 0 {
+        let net_pnl = equity - 100.0;
+        let profit_factor = if gross_loss > 0.0 {
+            gross_profit / gross_loss
+        } else if gross_profit > 0.0 {
+            gross_profit
+        } else {
+            0.0
+        };
+        Some(RegimeSwitchedBacktestSummary {
+            trade_count,
+            long_trades,
+            short_trades,
+            win_rate: (wins as f64 / trade_count as f64) * 100.0,
+            net_pnl,
+            total_return_pct: net_pnl,
+            max_drawdown_pct: max_dd_pct,
+            profit_factor,
+            regimes_traded: regimes_set.into_iter().collect(),
+        })
+    } else {
+        None
+    };
+
     let generated_at_ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
@@ -483,6 +606,7 @@ fn build_playbook_from_tags(
         current_regime_run_bars,
         expected_remaining_bars,
         regimes,
+        regime_switched_backtest,
     }
 }
 
