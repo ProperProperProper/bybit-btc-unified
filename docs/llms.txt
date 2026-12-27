@@ -4,6 +4,7 @@
 
 ## Primary Documentation
 - [Full Technical Manual (Web)](https://properproperproper.github.io/bybit-btc-unified/): Complete 12-chapter engineering manual & reference.
+- [Full Technical Manual (Single Plaintext for LLMs)](https://properproperproper.github.io/bybit-btc-unified/llms-full.txt): Complete 40,000-word manual + macOS setup guide in one clean Markdown file for RAG/chatbots.
 - [LLM Concise Reference (Markdown)](https://properproperproper.github.io/bybit-btc-unified/llm.md): Compact machine-readable architecture, invariants, and service summary.
 - [Apple Silicon macOS Setup Guide](https://github.com/ProperProperProper/bybit-btc-unified/blob/main/SETUP_MAC_SILICON.md): Exact 24/7 macOS arm64 + LaunchAgents reproduction guide.
 - [Architecture Map](https://properproperproper.github.io/bybit-btc-unified/ARCHITECTURE_MAP.md): Process topology, ports, and shared runtime state.

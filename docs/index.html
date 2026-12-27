@@ -251,7 +251,14 @@
     code span.vs { color: #4070a0; } /* VerbatimString */
     code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
   </style>
+  <meta name="description" content="My JEPA Trader (bybit-btc-unified): open-source deterministic, regime-aware crypto trading engine in Rust and PyTorch (Apple Silicon MPS) with Depth-2 Path Signatures, Lévy Area, Neural JEPA, OOS-calibrated Fakeout &amp; Fast-Exit gates, 30,000-combo staged backtester, and fail-closed live guardrails." />
+  <meta name="keywords" content="JEPA trading, Joint-Embedding Predictive Architecture, algorithmic trading Rust, PyTorch MPS crypto bot, Bybit BTCUSDT futures, Path Signatures, Lévy Area, market regime detection, systematic trading, quantitative finance, backtesting out of sample" />
+  <meta name="robots" content="index, follow, max-snippet:-1, max-image-preview:large, max-video-preview:-1" />
+  <link rel="canonical" href="https://properproperproper.github.io/bybit-btc-unified/" />
+  <link rel="alternate" type="text/plain" href="https://properproperproper.github.io/bybit-btc-unified/llms.txt" title="LLM Index" />
+  <link rel="alternate" type="text/plain" href="https://properproperproper.github.io/bybit-btc-unified/llms-full.txt" title="Full Manual for LLMs" />
   <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="My JEPA Trader" />
   <meta property="og:title" content="My JEPA Trader — Deterministic, Regime-Aware Crypto Trading in Rust &amp; PyTorch" />
   <meta property="og:description" content="Open-source 12-chapter technical manual &amp; Rust/PyTorch MPS trading engine: Depth-2 Path Signatures, Neural JEPA, OOS-calibrated Fakeout/Fast-Exit gates, 30k-combo staged backtester, and fail-closed live guardrails." />
   <meta property="og:url" content="https://properproperproper.github.io/bybit-btc-unified/" />
@@ -262,6 +269,61 @@
   <meta name="twitter:title" content="My JEPA Trader — Rust &amp; PyTorch MPS Trading Architecture" />
   <meta name="twitter:description" content="Deterministic, regime-aware crypto trading engine with Joint-Embedding Predictive Architectures, combined L+S execution, zero BBO dependency, and fail-closed live guardrails." />
   <meta name="twitter:image" content="https://properproperproper.github.io/bybit-btc-unified/og-card.png" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "SoftwareSourceCode",
+        "name": "My JEPA Trader (bybit-btc-unified)",
+        "description": "Deterministic, regime-aware crypto algorithmic trading engine in Rust and PyTorch (Apple Silicon MPS) featuring Pure-Rust JEPA (Depth-2 Path Signatures, Lévy Area, ridge regression), daily Neural JEPA retraining, OOS-calibrated Fakeout and Fast-Exit gates, a 30,000-combo/5-min staged backtester, and fail-closed live guardrails.",
+        "codeRepository": "https://github.com/ProperProperProper/bybit-btc-unified",
+        "url": "https://properproperproper.github.io/bybit-btc-unified/",
+        "programmingLanguage": ["Rust", "Python"],
+        "runtimePlatform": "macOS Apple Silicon (arm64)",
+        "license": "https://opensource.org/licenses/MIT",
+        "keywords": ["JEPA", "Algorithmic Trading", "Rust", "PyTorch MPS", "Path Signatures", "Lévy Area", "Quantitative Finance", "Bitcoin Futures"]
+      },
+      {
+        "@type": "TechArticle",
+        "headline": "My JEPA Trader: Building a Deterministic, Regime-Aware Crypto Trading Engine with Joint-Embedding Predictive Architectures",
+        "url": "https://properproperproper.github.io/bybit-btc-unified/",
+        "image": "https://properproperproper.github.io/bybit-btc-unified/og-card.png",
+        "proficiencyLevel": "Intermediate",
+        "about": ["Joint-Embedding Predictive Architectures", "Algorithmic Trading", "Path Signatures", "Out-of-Sample Backtesting", "Risk Engineering"]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "How does My JEPA Trader use Joint-Embedding Predictive Architectures (JEPA) for trading?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Instead of predicting noisy raw future prices, My JEPA Trader pairs a zero-latency Pure-Rust JEPA (causal Depth-2 Path Signatures, Lévy Area, online Welford standardization, and closed-form ridge regression) with a daily-retrained Apple Silicon MPS PyTorch Transformer (DeepTemporalTransformerJEPA v2) to classify market regimes and run blind 30% OOS-calibrated Fakeout and Fast-Exit gates."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "What are the four hard safety invariants enforced in bybit-btc-unified?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "1) Always combined LONG + SHORT execution (never single-direction), 2) Zero BBO dependency (execution uses current_price + configured slippage), 3) 100% deterministic math with zero LLM calls or non-deterministic RNG in trading/backtest paths, and 4) Fail-closed live guardrails (disarmed dry-run by default unless --arm-live is passed, 20% daily loss breaker, abstain-by-default ML gates, and reduce-only exits always permitted)."
+            }
+          },
+          {
+            "@type": "Question",
+            "name": "How do I run My JEPA Trader on an Apple Silicon Mac?",
+            "acceptedAnswer": {
+              "@type": "Answer",
+              "text": "Install Rust and Python via Homebrew, build the four release binaries (standalone_backtester, paper_bot, live_bot, portal_server), install PyTorch in jepa_trainer/.venv with MPS acceleration, and load the five macOS LaunchAgents documented in SETUP_MAC_SILICON.md."
+            }
+          }
+        ]
+      }
+    ]
+  }
+  </script>
   <script>
     window.addEventListener("scroll", function () {
       var bar = document.getElementById("read-progress");
