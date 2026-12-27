@@ -14,7 +14,10 @@
 html { scroll-behavior: smooth; }
 
 body {
-  margin: 0;
+  margin: 0 !important;
+  padding: 0 !important;
+  max-width: none !important;
+  width: 100% !important;
   background: var(--bg);
   color: var(--ink);
   font-family: "Iowan Old Style", "Charter", Georgia, Cambria, "Times New Roman", serif;
@@ -67,9 +70,9 @@ body {
 }
 
 /* Main Content Column */
-body > *:not(#TOC) {
+body > *:not(#TOC):not(#read-progress) {
   margin-left: var(--sidebar-w);
-  max-width: 780px;
+  max-width: 860px;
   padding-left: 3.5rem;
   padding-right: 2.5rem;
 }
