@@ -938,6 +938,57 @@ impl PaperTradingBot {
         }
     }
 
+    /// JEPA Regime-Routed Specialist Switching: when flat, activates the best
+    /// combined LONG+SHORT specialist from `strategy_library` matching the
+    /// current JEPA regime and active interval (never mutates params mid-trade).
+    fn maybe_switch_to_regime_specialist(&mut self) {
+        if self.positions.values().any(|p| p.qty > 0.0) {
+            return;
+        }
+        let Some(regime) = self.jepa_regime.as_ref().map(|r| r.regime.clone()) else {
+            return;
+        };
+        let db_path = runtime_dir(&self.config_root).join("bars.sqlite3");
+        let Ok(Some(entry)) = crate::strategy_library::best_strategy_for_regime(&db_path, &regime)
+        else {
+            return;
+        };
+        if !entry.direction.eq_ignore_ascii_case("combined")
+            || entry.interval_minutes as usize != self.active_interval
+        {
+            return;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&entry.params_json) else {
+            return;
+        };
+        let (Ok(mut long_p), Ok(mut short_p)) = (
+            serde_json::from_value::<AlternativeGridParams>(
+                val.get("long_params").cloned().unwrap_or_default(),
+            ),
+            serde_json::from_value::<AlternativeGridParams>(
+                val.get("short_params").cloned().unwrap_or_default(),
+            ),
+        ) else {
+            return;
+        };
+        long_p.direction = TradeDirection::Combined;
+        short_p.direction = TradeDirection::Short;
+        if self.active_alternative_params.as_ref() == Some(&long_p)
+            && self.active_short_alternative_params.as_ref() == Some(&short_p)
+        {
+            return;
+        }
+        tracing::info!(
+            regime = %regime,
+            candidate = %entry.id,
+            interval = self.active_interval,
+            score = entry.score,
+            "JEPA regime-routed specialist switch activated"
+        );
+        self.active_alternative_params = Some(long_p);
+        self.active_short_alternative_params = Some(short_p);
+    }
+
     /// Starts the persistent Bybit public feed when a Tokio runtime is
     /// available. The unattended runner constructs the bot before creating
     /// its runtime, so it calls this again from inside that runtime; the
@@ -3714,6 +3765,9 @@ impl PaperTradingBot {
                     );
                 }
             }
+
+            // JEPA Regime-Routed Specialist Switching when flat (combined L+S only).
+            self.maybe_switch_to_regime_specialist();
 
             // Hard JEPA Regime Playbook STAND_DOWN gate across ALL signal sources (both LONG and SHORT).
             if let Some(stand_down_regime) = self.active_jepa_playbook_stand_down_regime() {
