@@ -3892,11 +3892,14 @@ impl PaperTradingBot {
                 }
             }
 
+            // Reload JEPA playbook from disk first so specialist switching has the latest playbook on tick 1.
+            let stand_down_regime = self.active_jepa_playbook_stand_down_regime();
+
             // JEPA Regime-Routed Specialist Switching when flat (combined L+S only).
             self.maybe_switch_to_regime_specialist();
 
             // Hard JEPA Regime Playbook STAND_DOWN gate across ALL signal sources (both LONG and SHORT).
-            if let Some(stand_down_regime) = self.active_jepa_playbook_stand_down_regime() {
+            if let Some(stand_down_regime) = stand_down_regime {
                 if let Some(sig) = alternative_signal.as_mut()
                     && (sig.long_signal || sig.short_signal)
                 {

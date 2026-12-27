@@ -1272,6 +1272,7 @@ def fit_calibrated_fast_exit_mlp(
 
 
 def main() -> int:
+    torch.manual_seed(42)
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--bars-db", type=Path, default=DEFAULT_RUNTIME_DIR / "bars.sqlite3"
