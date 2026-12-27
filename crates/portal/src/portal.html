@@ -323,6 +323,26 @@
     width: 100%;
     height: 340px;
   }
+  details.raw-details {
+    margin-top: 16px;
+    background: var(--card);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    padding: 10px 14px;
+  }
+  details.raw-details > summary {
+    cursor: pointer;
+    color: var(--muted);
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+    user-select: none;
+  }
+  details.raw-details[open] > summary {
+    margin-bottom: 12px;
+    color: var(--accent);
+  }
   .chart-meta {
     display: flex;
     gap: 14px;
@@ -532,24 +552,41 @@
       </div>
       <div class="chart-meta" id="bt-chart-meta"></div>
     </div>
-    <div class="grid grid-2">
+    <div class="grid grid-2" style="margin-bottom:16px;">
       <div class="card">
-        <h3>Status (/status)</h3>
-        <pre class="json" id="bt-status-json">Loading...</pre>
+        <h3>Winning Combined L+S Strategy</h3>
+        <div id="bt-strategy-cards" class="muted">Loading strategy...</div>
       </div>
       <div class="card">
-        <h3>Latest Signal (/signal)</h3>
-        <pre class="json" id="bt-signal-json">Loading...</pre>
-      </div>
-      <div class="card">
-        <h3>Results (/results)</h3>
-        <pre class="json" id="bt-results-json">Loading...</pre>
-      </div>
-      <div class="card">
-        <h3>History (/history)</h3>
-        <pre class="json" id="bt-history-json">Loading...</pre>
+        <h3>Live Signal State (/signal)</h3>
+        <div id="bt-signal-card" class="muted">Loading signal...</div>
       </div>
     </div>
+    <div class="card" style="margin-bottom:16px;">
+      <h3>Recent Backtest Cycles (/history)</h3>
+      <div class="table-wrap" id="bt-history-table-wrap"><span class="muted">Loading history...</span></div>
+    </div>
+    <details class="raw-details">
+      <summary>&#9881; Developer Raw JSON (/status, /signal, /results, /history)</summary>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3>Status (/status)</h3>
+          <pre class="json" id="bt-status-json">Loading...</pre>
+        </div>
+        <div class="card">
+          <h3>Latest Signal (/signal)</h3>
+          <pre class="json" id="bt-signal-json">Loading...</pre>
+        </div>
+        <div class="card">
+          <h3>Results (/results)</h3>
+          <pre class="json" id="bt-results-json">Loading...</pre>
+        </div>
+        <div class="card">
+          <h3>History (/history)</h3>
+          <pre class="json" id="bt-history-json">Loading...</pre>
+        </div>
+      </div>
+    </details>
   </section>
 
   <!-- TAB 3: JEPA & PLAYBOOK -->
@@ -575,16 +612,19 @@
       <h3>Per-Regime Dynamics &amp; Specialist Table (/playbook)</h3>
       <div class="table-wrap" id="jepa-specialists-wrap"><span class="muted">Loading playbook...</span></div>
     </div>
-    <div class="grid grid-2">
-      <div class="card">
-        <h3>Raw Playbook (/playbook)</h3>
-        <pre class="json" id="jepa-playbook-json">Loading...</pre>
+    <details class="raw-details">
+      <summary>&#9881; Developer Raw JSON (/playbook &amp; /analysis)</summary>
+      <div class="grid grid-2">
+        <div class="card">
+          <h3>Raw Playbook (/playbook)</h3>
+          <pre class="json" id="jepa-playbook-json">Loading...</pre>
+        </div>
+        <div class="card">
+          <h3>Raw Analysis (/analysis)</h3>
+          <pre class="json" id="jepa-analysis-json">Loading...</pre>
+        </div>
       </div>
-      <div class="card">
-        <h3>Raw Analysis (/analysis)</h3>
-        <pre class="json" id="jepa-analysis-json">Loading...</pre>
-      </div>
-    </div>
+    </details>
   </section>
 
   <!-- TAB 4: PAPER TRADER -->
@@ -623,10 +663,10 @@
         <div class="table-wrap" id="paper-trades-wrap"><span class="muted">Loading...</span></div>
       </div>
     </div>
-    <div class="card">
-      <h3>Raw Paper Snapshot (/api/paper/api/status)</h3>
+    <details class="raw-details">
+      <summary>&#9881; Developer Raw JSON (/api/paper/api/status)</summary>
       <pre class="json" id="paper-json">Loading...</pre>
-    </div>
+    </details>
   </section>
 
   <!-- TAB 5: LIVE TRADER -->
@@ -664,10 +704,10 @@
         <div class="table-wrap" id="live-orders-wrap"><span class="muted">Loading...</span></div>
       </div>
     </div>
-    <div class="card">
-      <h3>Raw Live Snapshot (/api/live/api/status)</h3>
+    <details class="raw-details">
+      <summary>&#9881; Developer Raw JSON (/api/live/api/status)</summary>
       <pre class="json" id="live-json">Loading...</pre>
-    </div>
+    </details>
   </section>
 
   <!-- TAB 6: RESEARCH & DOCS -->
@@ -878,6 +918,89 @@ async function loadBacktester() {
     kvCard('Last Close', typeof sg.close === 'number' ? fmtUsd(sg.close) : '--'),
     kvCard('History Runs', Array.isArray(hist.data) ? hist.data.length : '--'),
   ].join('');
+
+  // Render Winning Combined L+S Strategy Breakdown
+  const fmtLegSummary = (p) => {
+    if (!p) return '<span class="muted">Not configured</span>';
+    const entries = (p.entries || []).map(e => Object.keys(e)[0]).join(', ') || '--';
+    const exits = (p.exits || []).map(e => Object.keys(e)[0]).join(', ') || '--';
+    const spacing = p.construction?.Percentage?.spacing_pct != null
+      ? (p.construction.Percentage.spacing_pct * 100).toFixed(2) + '%'
+      : (p.construction?.Atr?.multiplier != null ? p.construction.Atr.multiplier.toFixed(2) + 'x ATR' : '--');
+    return `
+      <div style="font-size:12px;line-height:1.6;">
+        <div><span class="muted">Entry:</span> <strong>${escapeHtml(entries)}</strong></div>
+        <div><span class="muted">Exit:</span> <strong>${escapeHtml(exits)}</strong></div>
+        <div><span class="muted">Grid:</span> ${p.levels ?? '--'} lvls @ ${escapeHtml(spacing)} | <span class="muted">Safety EMA:</span> ${p.safety_ema_fast ?? '--'}/${p.safety_ema_slow ?? '--'}</div>
+        <div><span class="muted">Alloc:</span> ${p.allocation != null ? (p.allocation * 100).toFixed(0) + '%' : '--'}</div>
+      </div>`;
+  };
+  const stratBox = document.getElementById('bt-strategy-cards');
+  if (comb) {
+    const r = comb.result || {};
+    stratBox.innerHTML = `
+      <div class="kv-grid" style="margin-bottom:10px;">
+        ${kvCard('Return', fmtPct(r.total_return_pct), (r.total_return_pct ?? 0) >= 0 ? 'ok' : 'err')}
+        ${kvCard('Max DD', fmtPct(r.max_drawdown), 'warn')}
+        ${kvCard('Win Rate', fmtNum(r.win_rate, 1) + '%', 'info')}
+        ${kvCard('Trades', Array.isArray(r.trades) ? r.trades.length : (r.total_trades ?? '--'))}
+      </div>
+      <div class="grid grid-2" style="gap:10px;">
+        <div style="padding:10px;border:1px solid var(--border);border-radius:8px;">
+          <div style="margin-bottom:6px;"><span class="badge ok">LONG LEG</span></div>
+          ${fmtLegSummary(comb.long_params)}
+        </div>
+        <div style="padding:10px;border:1px solid var(--border);border-radius:8px;">
+          <div style="margin-bottom:6px;"><span class="badge warn">SHORT LEG</span></div>
+          ${fmtLegSummary(comb.short_params)}
+        </div>
+      </div>`;
+  } else {
+    stratBox.innerHTML = '<span class="muted">No combined L+S winner available yet.</span>';
+  }
+
+  // Render Live Signal State Card
+  const sigBox = document.getElementById('bt-signal-card');
+  const dirTxt = String(sg.direction || 'flat').toUpperCase();
+  const dirCls = dirTxt === 'LONG' ? 'ok' : (dirTxt === 'SHORT' ? 'warn' : 'info');
+  const barDt = sg.bar_time ? new Date((sg.bar_time > 1e12 ? sg.bar_time : sg.bar_time * 1000)).toISOString().replace('T', ' ').slice(0, 16) + 'Z' : '--';
+  sigBox.innerHTML = `
+    <div class="kv-grid" style="margin-bottom:10px;">
+      ${kvCard('Position Side', dirTxt, dirCls)}
+      ${kvCard('Long Signal', sg.long_signal ? 'TRIGGERED' : 'IDLE', sg.long_signal ? 'ok' : undefined)}
+      ${kvCard('Short Signal', sg.short_signal ? 'TRIGGERED' : 'IDLE', sg.short_signal ? 'warn' : undefined)}
+      ${kvCard('Close Signal', sg.close_signal ? 'TRIGGERED' : 'IDLE', sg.close_signal ? 'err' : undefined)}
+    </div>
+    <div class="muted" style="font-family:var(--mono);font-size:12px;">
+      Bar: ${escapeHtml(barDt)} | O: ${fmtNum(sg.open, 1)} H: ${fmtNum(sg.high, 1)} L: ${fmtNum(sg.low, 1)} C: ${fmtNum(sg.close, 1)}
+    </div>`;
+
+  // Render History Table
+  const histWrap = document.getElementById('bt-history-table-wrap');
+  const histRows = Array.isArray(hist.data) ? hist.data.slice(0, 20) : [];
+  if (histRows.length > 0) {
+    let html = `<table class="data-table"><thead><tr>
+      <th>Time (UTC)</th><th>Run ID</th><th class="num">Return %</th>
+      <th class="num">Max DD %</th><th class="num">Win Rate</th><th class="num">Trades</th><th>Winner</th>
+    </tr></thead><tbody>`;
+    for (const h of histRows) {
+      const dt = h.ts ? new Date((h.ts > 1e12 ? h.ts : h.ts * 1000)).toISOString().replace('T', ' ').slice(0, 19) : '--';
+      const retCls = (h.total_return_pct ?? 0) >= 0 ? 'pos' : 'neg';
+      html += `<tr>
+        <td>${escapeHtml(dt)}</td>
+        <td style="font-family:var(--mono);font-size:11px;">${escapeHtml(h.run_id || '--')}</td>
+        <td class="num ${retCls}">${fmtPct(h.total_return_pct)}</td>
+        <td class="num">${fmtPct(h.max_drawdown)}</td>
+        <td class="num">${fmtNum(h.win_rate, 1)}%</td>
+        <td class="num">${h.trades ?? '--'}</td>
+        <td style="max-width:260px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-family:var(--mono);font-size:11px;" title="${escapeHtml(h.winning_candidate_id || '')}">${escapeHtml(h.winning_candidate_id || '--')}</td>
+      </tr>`;
+    }
+    html += '</tbody></table>';
+    histWrap.innerHTML = html;
+  } else {
+    histWrap.innerHTML = '<span class="muted">No backtest history recorded yet.</span>';
+  }
 
   if (chart.ok && chart.data && Array.isArray(chart.data.candles) && chart.data.candles.length > 0) {
     const btTrades = (comb?.result?.trades && Array.isArray(comb.result.trades))
