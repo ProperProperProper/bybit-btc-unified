@@ -157,6 +157,11 @@ fn load_active_and_top_candidates(
         })
         .unwrap_or_else(|| "No active alternative_params in paper.json".into());
 
+    let mut top_candidates = Vec::new();
+    if !show_current_candidates {
+        return (active_strategy, top_candidates);
+    }
+
     let research_dir = config_root.join("research");
     let mut latest: Option<(std::time::SystemTime, PathBuf)> = None;
     if let Ok(entries) = std::fs::read_dir(&research_dir) {
@@ -175,10 +180,6 @@ fn load_active_and_top_candidates(
                 }
             }
         }
-    }
-    let mut top_candidates = Vec::new();
-    if !show_current_candidates {
-        return (active_strategy, top_candidates);
     }
     if let Some((_, path)) = latest {
         if let Ok(raw) = std::fs::read_to_string(&path) {

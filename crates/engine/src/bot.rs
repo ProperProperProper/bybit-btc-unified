@@ -709,7 +709,10 @@ impl PaperTradingBot {
     /// Publish one authoritative research failure state for every worker
     /// termination path.  This is deliberately separate from remediation:
     /// recording the failure must happen even when recovery itself fails.
-    pub fn record_research_failure(&mut self, _error: impl Into<String>) {}
+    pub fn record_research_failure(&mut self, error: impl Into<String>) {
+        self.last_research_error = Some(error.into());
+        self.research_retry_count = self.research_retry_count.saturating_add(1);
+    }
 
     pub fn research_inflight(&self) -> bool {
         self.optimization_runtime.inflight.load(Ordering::Acquire)
