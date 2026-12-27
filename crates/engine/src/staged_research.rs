@@ -494,9 +494,6 @@ fn optimize_combined_long_short(
         .iter()
         .chain(stages.iter().flat_map(|s| s.candidates.iter()));
 
-    let mut best_long: Option<&StagedCandidateReport> = None;
-    let mut best_short: Option<&StagedCandidateReport> = None;
-
     let mut long_ranked: Vec<(&StagedCandidateReport, f64)> = Vec::new();
     let mut short_ranked: Vec<(&StagedCandidateReport, f64)> = Vec::new();
     for cand in all_candidates {
@@ -559,6 +556,22 @@ fn optimize_combined_long_short(
     }
 
     const ALLOC_GRID: [(f64, f64); 1] = [(0.95, 0.95)];
+    let jepa_tags = crate::jepa_analyzer::tag_candles_jepa(window);
+    let ts_to_regime: std::collections::HashMap<i64, crate::jepa_analyzer::JepaRegime> =
+        jepa_tags.iter().map(|t| (t.ts, t.regime)).collect();
+    let count_profitable_regimes = |res: &BacktestResult| -> usize {
+        let mut pnl_by_regime: std::collections::HashMap<crate::jepa_analyzer::JepaRegime, f64> =
+            std::collections::HashMap::new();
+        for tr in &res.trades {
+            if let Ok(et) = tr.entry_time.parse::<i64>()
+                && let Some(&reg) = ts_to_regime.get(&et)
+                && reg != crate::jepa_analyzer::JepaRegime::HighVolChop
+            {
+                *pnl_by_regime.entry(reg).or_insert(0.0) += tr.net_pnl;
+            }
+        }
+        pnl_by_regime.values().filter(|&&pnl| pnl > 0.0).count()
+    };
 
     let mut best: Option<(
         bool,
@@ -593,7 +606,10 @@ fn optimize_combined_long_short(
                 let eligible = crate::model::is_promotion_eligible(&result)
                     && result.trades.len() >= crate::model::MIN_BACKTEST_TRADES;
                 let has_both_legs = combined_result_has_both_legs(&result);
-                let score = risk_adjusted_score(&result);
+                let profitable_regimes = count_profitable_regimes(&result);
+                let coverage_multiplier =
+                    1.0 + 0.15 * profitable_regimes.saturating_sub(1) as f64;
+                let score = risk_adjusted_score(&result) * coverage_multiplier;
                 let is_better = best.as_ref().is_none_or(
                     |(best_eligible, best_both, best_score, _, _, _, _, _)| {
                         (eligible && !*best_eligible)
