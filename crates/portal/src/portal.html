@@ -826,6 +826,29 @@ function fmtNum(v, dec = 2) {
   return v.toFixed(dec);
 }
 
+function fmtFracPct(v) {
+  if (typeof v !== 'number' || !isFinite(v)) return '--';
+  const pct = Math.abs(v) <= 1.0 ? v * 100 : v;
+  return pct.toFixed(2) + '%';
+}
+
+function fmtTs(v) {
+  if (v == null || v === '') return '--';
+  let ms = NaN;
+  if (typeof v === 'number') {
+    ms = v > 1e12 ? v : v * 1000;
+  } else if (/^\d+$/.test(String(v))) {
+    const n = Number(v);
+    ms = n > 1e12 ? n : n * 1000;
+  } else {
+    ms = Date.parse(String(v));
+  }
+  if (!isFinite(ms)) return String(v);
+  const dt = new Date(ms);
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(dt.getMonth() + 1)}-${pad(dt.getDate())} ${pad(dt.getHours())}:${pad(dt.getMinutes())}:${pad(dt.getSeconds())}`;
+}
+
 function kvCard(label, val, badgeClass) {
   const display = badgeClass
     ? `<span class="badge ${badgeClass}">${escapeHtml(String(val))}</span>`
@@ -1653,7 +1676,7 @@ async function loadPaper() {
   document.getElementById('paper-summary').innerHTML = [
     kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
     kvCard('Paper Balance', fmtUsd(d.paper_balance)),
-    kvCard('Realized PnL', fmtUsd(realizedPnl), realizedPnl >= 0 ? 'ok' : 'err'),
+    kvCard('Realized PnL', trades.length > 0 ? fmtUsd(realizedPnl) : '$0.00', trades.length > 0 ? (realizedPnl >= 0 ? 'ok' : 'err') : undefined),
     kvCard('Unrealized PnL', posList.length > 0 && mark !== null ? fmtUsd(unrealizedPnl) : 'Flat', posList.length > 0 ? (unrealizedPnl >= 0 ? 'ok' : 'err') : undefined),
     kvCard('Interval', d.active_interval ? d.active_interval + 'm' : '--'),
     kvCard('Open Positions', posList.length),
@@ -1673,7 +1696,7 @@ async function loadPaper() {
       Config Type: <strong>${escapeHtml(d.active_paper_config_type || '--')}</strong> |
       Candidate: <strong>${escapeHtml(d.active_candidate_id || '--')}</strong> |
       Status: ${escapeHtml(d.status_message || '--')}
-      ${(slPct != null || trailPct != null) ? ` | SL: ${fmtNum(slPct, 2)}% | Trail: ${fmtNum(trailPct, 2)}%` : ''}
+      ${(slPct != null || trailPct != null) ? ` | SL: ${fmtFracPct(slPct)} | Trail: ${fmtFracPct(trailPct)}` : ''}
     </div>
   `;
 
@@ -1682,19 +1705,24 @@ async function loadPaper() {
   if (posList.length > 0) {
     let html = `<table class="data-table"><thead><tr>
       <th>Symbol</th><th>Dir</th><th class="num">Qty</th><th class="num">Entry</th>
-      <th class="num">Peak</th><th>Trailing</th><th>Entry Time</th>
+      <th class="num">uPnL</th><th class="num">Peak</th><th>Trailing</th><th>Entry Time</th>
     </tr></thead><tbody>`;
     for (const p of posList) {
       const dir = p.strategy_snapshot?.params?.direction || 'Long';
       const isShort = (p.strategy_snapshot?.params?.direction || '').toLowerCase() === 'short';
+      const upnl = (mark !== null && isFinite(p.qty) && isFinite(p.entry_price))
+        ? (mark - p.entry_price) * p.qty * (isShort ? -1 : 1)
+        : null;
+      const uCls = upnl !== null ? (upnl >= 0 ? 'pos' : 'neg') : '';
       html += `<tr>
         <td>${escapeHtml(p.symbol || d.active_symbol || 'BTCUSDT')}</td>
         <td><span class="badge ${isShort ? 'warn' : 'ok'}">${escapeHtml(dir.toUpperCase())}</span></td>
         <td class="num">${fmtNum(p.qty, 4)}</td>
         <td class="num">${fmtUsd(p.entry_price)}</td>
+        <td class="num ${uCls}">${upnl !== null ? fmtUsd(upnl) : '--'}</td>
         <td class="num">${fmtUsd(p.peak_price)}</td>
         <td>${p.trailing_armed ? '<span class="badge ok">ARMED</span>' : '<span class="muted">off</span>'}</td>
-        <td>${escapeHtml(p.entry_time || '--')}</td>
+        <td>${escapeHtml(fmtTs(p.entry_time))}</td>
       </tr>`;
     }
     html += '</tbody></table>';
@@ -1708,13 +1736,16 @@ async function loadPaper() {
   if (trades.length > 0) {
     const recent = trades.slice(-20).reverse();
     let html = `<table class="data-table"><thead><tr>
-      <th>Exit Time</th><th class="num">Entry &rarr; Exit</th><th class="num">Qty</th>
+      <th>Exit Time</th><th>Dir</th><th class="num">Entry &rarr; Exit</th><th class="num">Qty</th>
       <th class="num">Net PnL</th><th class="num">Ret %</th><th>Reason</th>
     </tr></thead><tbody>`;
     for (const t of recent) {
       const cls = (t.net_pnl ?? 0) >= 0 ? 'pos' : 'neg';
+      const dir = String(t.strategy_snapshot?.params?.direction || 'long').toLowerCase();
+      const isShort = dir === 'short';
       html += `<tr>
-        <td>${escapeHtml(t.exit_time || '--')}</td>
+        <td>${escapeHtml(fmtTs(t.exit_time))}</td>
+        <td><span class="badge ${isShort ? 'warn' : 'ok'}">${isShort ? 'SHORT' : 'LONG'}</span></td>
         <td class="num">${fmtNum(t.entry_price, 1)} &rarr; ${fmtNum(t.exit_price, 1)}</td>
         <td class="num">${fmtNum(t.qty, 4)}</td>
         <td class="num ${cls}">${fmtUsd(t.net_pnl)}</td>
@@ -1769,26 +1800,33 @@ async function loadLive() {
     ? fmtUsd(la.max_daily_loss_usd)
     : (typeof la.wallet_balance === 'number' ? fmtUsd(la.wallet_balance * 0.2) + ' (20%)' : '20% wallet');
 
+  const dailyPnl = Number(la.daily_realized_pnl ?? 0);
   document.getElementById('live-summary').innerHTML = [
     kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
     kvCard('Armed', la.armed ? 'ARMED (LIVE)' : 'DISARMED (DRY-RUN)', la.armed ? 'warn' : 'ok'),
     kvCard('Circuit Breaker', la.circuit_breaker_tripped ? 'TRIPPED' : 'OK', la.circuit_breaker_tripped ? 'err' : 'ok'),
     kvCard('Wallet Balance', typeof la.wallet_balance === 'number' ? fmtUsd(la.wallet_balance) : '--'),
     kvCard('Leverage', typeof la.leverage === 'number' ? la.leverage + 'x' : '--'),
-    kvCard('Daily PnL / Limit', `${fmtUsd(la.daily_realized_pnl ?? 0)} / ${maxLossLabel}`, (la.daily_realized_pnl ?? 0) >= 0 ? 'ok' : 'err'),
+    kvCard('Daily PnL / Limit', `${fmtUsd(dailyPnl)} / ${maxLossLabel}`, dailyPnl > 0 ? 'ok' : (dailyPnl < 0 ? 'err' : undefined)),
   ].join('');
 
   // Live Exchange Position
   const lpWrap = document.getElementById('live-position-wrap');
+  const liveMark = typeof d.mark_price === 'number' ? d.mark_price : null;
   if (la.position) {
     const p = la.position;
+    const upnl = (liveMark !== null && isFinite(p.qty) && isFinite(p.entry_price))
+      ? (liveMark - p.entry_price) * p.qty * (p.is_long ? 1 : -1)
+      : null;
+    const uCls = upnl !== null ? (upnl >= 0 ? 'pos' : 'neg') : '';
     lpWrap.innerHTML = `<table class="data-table"><thead><tr>
-      <th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Entry Price</th>
+      <th>Symbol</th><th>Side</th><th class="num">Qty</th><th class="num">Entry Price</th><th class="num">uPnL</th>
     </tr></thead><tbody><tr>
       <td>${escapeHtml(d.active_symbol || 'BTCUSDT')}</td>
       <td><span class="badge ${p.is_long ? 'ok' : 'warn'}">${escapeHtml(p.side || (p.is_long ? 'LONG' : 'SHORT'))}</span></td>
       <td class="num">${fmtNum(p.qty, 4)}</td>
       <td class="num">${fmtUsd(p.entry_price)}</td>
+      <td class="num ${uCls}">${upnl !== null ? fmtUsd(upnl) : '--'}</td>
     </tr></tbody></table>`;
   } else {
     lpWrap.innerHTML = '<div class="muted">No open live Bybit position.</div>';
