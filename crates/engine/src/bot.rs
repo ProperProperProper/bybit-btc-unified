@@ -939,8 +939,9 @@ impl PaperTradingBot {
     }
 
     /// JEPA Regime-Routed Specialist Switching: when flat, activates the best
-    /// combined LONG+SHORT specialist from `strategy_library` matching the
-    /// current JEPA regime and active interval (never mutates params mid-trade).
+    /// combined LONG+SHORT specialist from the JEPA Regime Playbook (if it
+    /// recommends `TRADE` for the current regime and interval), falling back to
+    /// `strategy_library` (never mutates params mid-trade).
     fn maybe_switch_to_regime_specialist(&mut self) {
         if self.positions.values().any(|p| p.qty > 0.0) {
             return;
@@ -948,6 +949,50 @@ impl PaperTradingBot {
         let Some(regime) = self.jepa_regime.as_ref().map(|r| r.regime.clone()) else {
             return;
         };
+        // 1. Prefer the JEPA-confirmed playbook specialist for this regime.
+        if let Some(playbook) = self.cached_jepa_playbook.as_ref() {
+            if playbook.interval_minutes == 0 || playbook.interval_minutes == self.active_interval {
+                if let Some(entry) = playbook.entry_for_regime(&regime) {
+                    if entry.recommended_action.eq_ignore_ascii_case("TRADE") {
+                        if let (Some(raw_long), Some(spec)) =
+                            (entry.best_params.as_ref(), entry.specialist.as_ref())
+                        {
+                            if let Some(raw_short) = spec.short_params.as_ref() {
+                                if let (Ok(mut long_p), Ok(mut short_p)) = (
+                                    serde_json::to_value(raw_long)
+                                        .and_then(serde_json::from_value::<AlternativeGridParams>),
+                                    serde_json::to_value(raw_short)
+                                        .and_then(serde_json::from_value::<AlternativeGridParams>),
+                                ) {
+                                    long_p.direction = TradeDirection::Combined;
+                                    short_p.direction = TradeDirection::Short;
+                                    if long_p.validate_for_promotion().is_ok()
+                                        && short_p.validate_for_promotion().is_ok()
+                                    {
+                                        if self.active_alternative_params.as_ref() != Some(&long_p)
+                                            || self.active_short_alternative_params.as_ref()
+                                                != Some(&short_p)
+                                        {
+                                            tracing::info!(
+                                                regime = %regime,
+                                                candidate = %spec.candidate_id,
+                                                interval = self.active_interval,
+                                                net_pnl = spec.net_pnl,
+                                                trades = spec.trade_count,
+                                                "JEPA playbook regime specialist switch activated"
+                                            );
+                                            self.active_alternative_params = Some(long_p);
+                                            self.active_short_alternative_params = Some(short_p);
+                                        }
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let local_db = runtime_dir(&self.config_root).join("bars.sqlite3");
         let db_path = if local_db.exists() {
             local_db
@@ -4801,9 +4846,9 @@ impl PaperTradingBot {
             }
         }
 
-        // Hot-load params once every 10 candle opens AFTER signal check is done;
+        // Hot-load params on every new candle open when flat AFTER signal check is done;
         // only replace current strategy if a strictly improved combined strategy is available.
-        if !self.research_worker {
+        if !self.research_worker && !self.positions.values().any(|p| p.qty > 0.0) {
             let bucket_secs = (normalize_strategy_interval(self.active_interval) as i64).max(1) * 60;
             let now_bucket = (chrono::Utc::now().timestamp() / bucket_secs) * bucket_secs;
             if self.last_hotload_candle_ts.is_none_or(|prev| now_bucket > prev) {
@@ -4812,13 +4857,16 @@ impl PaperTradingBot {
                     self.candles_since_hotload = self.candles_since_hotload.saturating_add(1);
                 }
             }
-            let should_check = self.cached_backtester_winner.is_none() || self.candles_since_hotload >= 10;
+            let should_check = self.cached_backtester_winner.is_none() || self.candles_since_hotload >= 1;
             if should_check {
-                self.candles_since_hotload = 0;
                 if let Some(candidate) = fetch_backtester_winner().await {
+                    self.candles_since_hotload = 0;
                     let is_improved = match self.cached_backtester_winner.as_ref() {
                         None => true,
-                        Some(cur) => candidate.run_id != cur.run_id && candidate.score > cur.score,
+                        Some(cur) => {
+                            (candidate.run_id != cur.run_id || candidate.run_id == "unknown")
+                                && candidate.score > cur.score
+                        }
                     };
                     if is_improved {
                         tracing::info!(

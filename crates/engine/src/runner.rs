@@ -573,14 +573,14 @@ impl PaperTradingRunner {
                                         tracing::info!("Unattended Runner: Bot stopped");
                                     }
                                     BotCommand::Shutdown(ack) => {
-                                        bot.running = false;
                                         bot.shutdown_research_child();
-                                        bot.status_message = "Bot stopped".into();
                                         if let Err(error) = bot.persist_state() {
                                             tracing::error!(%error, "Failed to durably checkpoint paper bot during shutdown");
                                         } else {
                                             tracing::info!("Unattended Runner: durable shutdown checkpoint complete");
                                         }
+                                        bot.running = false;
+                                        bot.status_message = "Bot stopped".into();
                                         let _ = ack.send(());
                                         break;
                                     }
@@ -629,7 +629,10 @@ impl PaperTradingRunner {
                                         // report fresh paper execution even though
                                         // no execution evaluation completed.
                                         match successful_tick_timestamp(bounded_tick(&mut bot).await.map(|_| ()), chrono::Utc::now().timestamp()) {
-                                            Some(timestamp) => last_tick_ts = timestamp,
+                                            Some(timestamp) => {
+                                                tick_count += 1;
+                                                last_tick_ts = timestamp;
+                                            }
                                             None => {
                                                 tracing::warn!("Forced paper tick failed or timed out; freshness timestamp unchanged");
                                                 if bot.research_inflight() {

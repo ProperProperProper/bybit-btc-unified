@@ -1623,8 +1623,10 @@ fn spawn_web_gui(
                     || first_line.starts_with("GET /api/status ")
                 {
                     let snap = runner.get_snapshot();
+                    let active_strategy = format_active_strategy(&config_root, &snap);
                     let mut v = serde_json::to_value(&snap).unwrap_or_else(|_| serde_json::json!({}));
                     if let Some(obj) = v.as_object_mut() {
+                        obj.insert("active_strategy".into(), serde_json::json!(active_strategy));
                         if let Ok(st) = live_state.read() {
                             obj.insert(
                                 "live_account".into(),
@@ -1651,6 +1653,63 @@ fn spawn_web_gui(
             });
         }
     });
+}
+
+fn summarize_variants(items: &[serde_json::Value]) -> String {
+    items
+        .iter()
+        .map(|v| {
+            v.as_object()
+                .and_then(|o| o.keys().next().cloned())
+                .or_else(|| v.as_str().map(str::to_string))
+                .unwrap_or_else(|| "?".into())
+        })
+        .collect::<Vec<_>>()
+        .join(" + ")
+}
+
+fn format_alt_params_summary(alt: &serde_json::Value) -> Option<String> {
+    let entries = summarize_variants(alt.get("entries")?.as_array()?);
+    let exits = summarize_variants(alt.get("exits")?.as_array()?);
+    let fast = alt
+        .get("safety_ema_fast")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    let slow = alt
+        .get("safety_ema_slow")
+        .and_then(|x| x.as_u64())
+        .unwrap_or(0);
+    Some(format!(
+        "Entries: [{entries}] · Exits: [{exits}] · Safety EMA: {fast}/{slow}"
+    ))
+}
+
+fn format_active_strategy(config_root: &std::path::Path, snap: &tr_engine::BotSnapshot) -> String {
+    let paper_path = config_root
+        .join("strategies")
+        .join("US-BTCUSDT")
+        .join("paper.json");
+    let from_paper = std::fs::read_to_string(&paper_path)
+        .ok()
+        .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+        .and_then(|v| {
+            let alt = v.get("alternative_params")?;
+            let params: tr_engine::AlternativeGridParams =
+                serde_json::from_value(alt.clone()).ok()?;
+            params.validate_for_promotion().ok()?;
+            format_alt_params_summary(alt)
+        });
+    if let Some(s) = from_paper {
+        return s;
+    }
+    if let Some(alt_params) = snap.active_paper_alternative_params.as_ref() {
+        if let Ok(alt_val) = serde_json::to_value(alt_params) {
+            if let Some(s) = format_alt_params_summary(&alt_val) {
+                return s;
+            }
+        }
+    }
+    "No active alternative_params in paper.json".into()
 }
 
 fn main() {

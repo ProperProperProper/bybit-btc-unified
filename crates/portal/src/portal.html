@@ -926,7 +926,11 @@ async function loadBacktester() {
     const exits = (p.exits || []).map(e => Object.keys(e)[0]).join(', ') || '--';
     const spacing = p.construction?.Percentage?.spacing_pct != null
       ? (p.construction.Percentage.spacing_pct * 100).toFixed(2) + '%'
-      : (p.construction?.Atr?.multiplier != null ? p.construction.Atr.multiplier.toFixed(2) + 'x ATR' : '--');
+      : (p.construction?.AtrSpaced?.multiplier != null
+        ? p.construction.AtrSpaced.multiplier.toFixed(2) + 'x ATR'
+        : (p.construction?.VolatilityAdaptive?.base_spacing_pct != null
+          ? (p.construction.VolatilityAdaptive.base_spacing_pct * 100).toFixed(2) + '% VA'
+          : (p.construction?.Atr?.multiplier != null ? p.construction.Atr.multiplier.toFixed(2) + 'x ATR' : '--')));
     return `
       <div style="font-size:12px;line-height:1.6;">
         <div><span class="muted">Entry:</span> <strong>${escapeHtml(entries)}</strong></div>
@@ -1030,6 +1034,7 @@ const _chartViews = {};
 const _chartPayloads = {};
 const _chartEventsBound = {};
 let _cachedWinningParams = { long_params: null, short_params: null, fast_period: 5, slow_period: 12 };
+let _cachedWinningParamsTs = 0;
 
 function parseTradeTs(v) {
   if (v == null || v === '') return NaN;
@@ -1578,7 +1583,10 @@ async function ensureWinningParams() {
       slow_period: _chartPayloads.bt.slow_period || 12,
     };
   }
-  if (_cachedWinningParams.long_params || _cachedWinningParams.short_params) {
+  if (
+    (_cachedWinningParams.long_params || _cachedWinningParams.short_params) &&
+    (Date.now() - _cachedWinningParamsTs) < 30000
+  ) {
     return _cachedWinningParams;
   }
   const r = await fetchJson('/api/backtester/results');
@@ -1590,6 +1598,7 @@ async function ensureWinningParams() {
       fast_period: comb.long_params?.safety_ema_fast || 5,
       slow_period: comb.long_params?.safety_ema_slow || 12,
     };
+    _cachedWinningParamsTs = Date.now();
   }
   return _cachedWinningParams;
 }

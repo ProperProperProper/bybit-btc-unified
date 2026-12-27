@@ -625,7 +625,12 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                 / (1.0 + cls.result.max_drawdown.abs());
                             let now_iso = chrono::Utc::now().to_rfc3339();
                             let lib_entry = tr_engine::StrategyLibraryEntry {
-                                id: combined_candidate.candidate_id.clone(),
+                                id: format!(
+                                    "combined:{}m:{}+{}",
+                                    interval_minutes,
+                                    cls.best_long_candidate_id,
+                                    cls.best_short_candidate_id
+                                ),
                                 symbol: "BTCUSDT".to_string(),
                                 interval_minutes: interval_minutes as u32,
                                 direction: "combined".to_string(),
@@ -698,65 +703,6 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                         tr_engine::analyze_winner_with_jepa(&id, &combined_candidate, &candles);
                     let bag_path = strategy_bag_path(&db);
                     bag_count = tr_engine::load_strategy_bag(&bag_path).entries.len();
-                    let dominant_regime = analysis
-                        .regime_counts
-                        .iter()
-                        .max_by_key(|(_, count)| *count)
-                        .map(|(regime, _)| regime.clone())
-                        .unwrap_or_else(|| "All".to_string());
-                    let net_pnl: f64 = cls.result.trades.iter().map(|t| t.net_pnl).sum();
-                    let gross_profit: f64 = cls
-                        .result
-                        .trades
-                        .iter()
-                        .filter(|t| t.net_pnl > 0.0)
-                        .map(|t| t.net_pnl)
-                        .sum();
-                    let gross_loss: f64 = cls
-                        .result
-                        .trades
-                        .iter()
-                        .filter(|t| t.net_pnl < 0.0)
-                        .map(|t| t.net_pnl.abs())
-                        .sum();
-                    let profit_factor = if gross_loss > 0.0 {
-                        gross_profit / gross_loss
-                    } else if gross_profit > 0.0 {
-                        gross_profit
-                    } else {
-                        0.0
-                    };
-                    let score =
-                        cls.result.total_return_pct / (1.0 + cls.result.max_drawdown.abs());
-                    let now_iso = chrono::Utc::now().to_rfc3339();
-                    let lib_entry = tr_engine::StrategyLibraryEntry {
-                        id: combined_candidate.candidate_id.clone(),
-                        symbol: "BTCUSDT".to_string(),
-                        interval_minutes: report.window.interval_minutes as u32,
-                        direction: "combined".to_string(),
-                        regime: dominant_regime,
-                        entry_summary: format!("{:?}", combined_candidate.params.entries),
-                        exit_summary: format!("{:?}", combined_candidate.params.exits),
-                        net_pnl,
-                        profit_factor,
-                        win_rate: cls.result.win_rate,
-                        max_drawdown_pct: cls.result.max_drawdown,
-                        trade_count: cls.result.trades.len(),
-                        score,
-                        params_json: serde_json::to_string(&serde_json::json!({
-                            "long_params": cls.long_params,
-                            "short_params": cls.short_params,
-                            "long_allocation": cls.long_allocation,
-                            "short_allocation": cls.short_allocation,
-                        }))
-                        .unwrap_or_else(|_| "{}".to_string()),
-                        source: "standalone_backtester".to_string(),
-                        created_at: now_iso.clone(),
-                        updated_at: now_iso,
-                    };
-                    if let Err(err) = tr_engine::upsert_strategy(&db, &lib_entry) {
-                        eprintln!("warning: failed to upsert strategy_library entry: {err}");
-                    }
                     jepa_analysis = Some(analysis);
                 }
                 let rust_jepa_outputs = tr_engine::RustJepaModel::fit_and_evaluate(
@@ -790,11 +736,85 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                         cvar_loss
                     );
                 }
-                let playbook = tr_engine::build_jepa_regime_playbook(
+                // Evaluate saved combined Long+Short library strategies on the same
+                // candle window so JEPA can assign complementary per-regime specialists
+                // (e.g. a swing specialist for Mean-Reverting alongside the trend sniper).
+                let mut library_candidates: Vec<(
+                    String,
+                    tr_engine::AlternativeGridParams,
+                    tr_engine::AlternativeGridParams,
+                    Vec<tr_engine::Trade>,
+                )> = Vec::new();
+                if let Ok(entries) = tr_engine::strategy_library::list_strategies(&db, None, 50) {
+                    let five_day_bars = 5 * 24 * 60 / report.window.interval_minutes.max(1);
+                    let score_start = candles.len().saturating_sub(five_day_bars);
+                    let score_end = candles.len();
+                    for entry in entries {
+                        if !entry.direction.eq_ignore_ascii_case("combined")
+                            || entry.interval_minutes as usize != report.window.interval_minutes
+                        {
+                            continue;
+                        }
+                        let Ok(val) = serde_json::from_str::<serde_json::Value>(&entry.params_json)
+                        else {
+                            continue;
+                        };
+                        let (Ok(mut long_p), Ok(mut short_p)) = (
+                            serde_json::from_value::<tr_engine::AlternativeGridParams>(
+                                val.get("long_params").cloned().unwrap_or_default(),
+                            ),
+                            serde_json::from_value::<tr_engine::AlternativeGridParams>(
+                                val.get("short_params").cloned().unwrap_or_default(),
+                            ),
+                        ) else {
+                            continue;
+                        };
+                        long_p.direction = tr_engine::TradeDirection::Long;
+                        short_p.direction = tr_engine::TradeDirection::Short;
+                        if long_p.validate_for_promotion().is_err()
+                            || short_p.validate_for_promotion().is_err()
+                        {
+                            continue;
+                        }
+                        let combined_params = tr_engine::alternative_grid::CombinedLongShortParams {
+                            long: long_p.clone(),
+                            short: short_p.clone(),
+                            long_allocation: long_p.allocation.unwrap_or(0.95),
+                            short_allocation: short_p.allocation.unwrap_or(0.95),
+                        };
+                        if let Ok(res) = tr_engine::alternative_grid::run_combined_long_short_replay_range(
+                            "BTCUSDT",
+                            report.window.interval_minutes,
+                            &candles,
+                            combined_params,
+                            report.config.capital,
+                            report.config.slippage_bps,
+                            report.config.commission,
+                            score_start,
+                            score_end,
+                            None,
+                        ) {
+                            if !res.trades.is_empty() {
+                                library_candidates.push((entry.id, long_p, short_p, res.trades));
+                            }
+                        }
+                    }
+                }
+                let playbook = tr_engine::jepa_playbook::build_jepa_regime_playbook_with_candidates(
                     &candles,
                     report.window.interval_minutes,
                     &report,
+                    &library_candidates,
                 );
+                if let Some(ref rsb) = playbook.regime_switched_backtest {
+                    eprintln!(
+                        "[jepa-playbook] evaluated={} library_candidates | regime_switched trades={} win_rate={:.1}% net_pnl={:.2}%",
+                        library_candidates.len(),
+                        rsb.trade_count,
+                        rsb.win_rate,
+                        rsb.net_pnl
+                    );
+                }
                 let runtime_playbook_path =
                     tr_data::runtime_dir().join("jepa_regime_playbook.json");
                 if let Err(e) = tr_engine::save_jepa_regime_playbook(&playbook, &runtime_playbook_path) {
@@ -821,7 +841,8 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
                 s.state = RunState::Failed {
                     error: e.to_string(),
-                }
+                };
+                s.next_run_at = Some(Instant::now() + Duration::from_secs(5 * 60));
             }
         }
     });
@@ -832,7 +853,7 @@ fn scheduler(state: Arc<Mutex<AppState>>, db: PathBuf) {
             thread::sleep(Duration::from_secs(1));
             let due = {
                 let s = state.lock().unwrap_or_else(|e| e.into_inner());
-                matches!(s.state, RunState::Complete { .. })
+                matches!(s.state, RunState::Complete { .. } | RunState::Failed { .. })
                     && s.next_run_at.is_some_and(|at| Instant::now() >= at)
             };
             if due {
@@ -993,14 +1014,7 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
                                     | tr_engine::alternative_grid::AlternativeGridEventKind::FullExit
                             )
                         });
-                        let active_dir =
-                            r.open_position.as_ref().map(|p| p.direction).or_else(|| {
-                                r.result
-                                    .trades
-                                    .last()
-                                    .and_then(|t| t.strategy_snapshot.as_ref())
-                                    .map(|snap| snap.params.direction)
-                            });
+                        let active_dir = r.open_position.as_ref().map(|p| p.direction);
                         let closes: Vec<f64> = s.candles.iter().map(|b| b.close).collect();
                         let long_ema_fast =
                             compute_ema(&closes, comb.long_params.safety_ema_fast);
@@ -1054,7 +1068,17 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
                             Some(tr_engine::TradeDirection::Long) => "long",
                             Some(tr_engine::TradeDirection::Short) => "short",
                             Some(tr_engine::TradeDirection::Combined) => "combined",
-                            None => "flat",
+                            None => {
+                                if long_signal && short_signal {
+                                    "combined"
+                                } else if long_signal {
+                                    "long"
+                                } else if short_signal {
+                                    "short"
+                                } else {
+                                    "flat"
+                                }
+                            }
                         };
                         reply(
                             stream,
@@ -1175,7 +1199,7 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
                     let closes: Vec<f64> = s.candles.iter().map(|b| b.close).collect();
                     let ema_fast = compute_ema(&closes, fast_period);
                     let ema_slow = compute_ema(&closes, slow_period);
-                    let start_idx = s.candles.len().saturating_sub(500);
+                    let start_idx = 0;
                     let candles = (start_idx..s.candles.len())
                         .map(|i| {
                             let b = &s.candles[i];
