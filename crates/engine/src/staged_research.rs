@@ -611,8 +611,38 @@ fn optimize_combined_long_short(
                     1.0 + 0.15 * profitable_regimes.saturating_sub(1) as f64;
                 let trade_activity_mult =
                     ((result.trades.len().min(30) as f64) / 7.0).sqrt().clamp(0.75, 1.85);
-                let score =
-                    risk_adjusted_score(&result) * coverage_multiplier * trade_activity_mult;
+                // Blind Out-of-Sample (OOS) walk-forward check on the most recent 30% of scored bars
+                let scored_len = window.len().saturating_sub(config.warmup_start);
+                let oos_start = config.warmup_start + (scored_len * 7) / 10;
+                let oos_score = if oos_start + 8 < window.len() {
+                    let oos_params = crate::alternative_grid::CombinedLongShortParams {
+                        long: cand_long.clone(),
+                        short: cand_short.clone(),
+                        long_allocation: long_alloc,
+                        short_allocation: short_alloc,
+                    };
+                    match crate::alternative_grid::run_combined_long_short_replay_range(
+                        symbol,
+                        interval_minutes,
+                        window,
+                        oos_params,
+                        config.capital,
+                        config.slippage_bps,
+                        config.commission,
+                        oos_start,
+                        window.len(),
+                        None,
+                    ) {
+                        Ok(oos_res) if !oos_res.contains_liquidation() => {
+                            risk_adjusted_score(&oos_res)
+                        }
+                        _ => -10.0,
+                    }
+                } else {
+                    risk_adjusted_score(&result)
+                };
+                let blended_score = 0.45 * risk_adjusted_score(&result) + 0.55 * oos_score;
+                let score = blended_score * coverage_multiplier * trade_activity_mult;
                 let is_better = best.as_ref().is_none_or(
                     |(best_eligible, best_both, best_score, _, _, _, _, _)| {
                         (eligible && !*best_eligible)

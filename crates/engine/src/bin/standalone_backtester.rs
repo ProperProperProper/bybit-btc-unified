@@ -534,10 +534,13 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                         *all = (*all).max(total);
                     }
                 };
+                let mut research_cfg = StagedResearchConfig::default();
+                research_cfg.seed = (chrono::Utc::now().timestamp() as u64)
+                    ^ ((interval_minutes as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
                 match run_staged_research_with_seed_winner_progress_in_dir_for_interval(
                     "BTCUSDT",
                     &candles,
-                    StagedResearchConfig::default(),
+                    research_cfg,
                     RandomizedResearchBounds::default(),
                     seed_winner,
                     Some(&progress),
