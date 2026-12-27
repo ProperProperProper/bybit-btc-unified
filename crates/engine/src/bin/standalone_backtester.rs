@@ -1329,11 +1329,26 @@ mod tests {
         total_return_pct: f64,
         max_drawdown: f64,
     ) -> StagedResearchReport {
+        let trades: Vec<tr_engine::model::Trade> = (0..4)
+            .map(|i| tr_engine::model::Trade {
+                entry_time: (1_700_000_000 + i * 3600).to_string(),
+                exit_time: (1_700_000_900 + i * 3600).to_string(),
+                entry_price: 50_000.0,
+                exit_price: 50_500.0,
+                qty: 0.01,
+                gross_pnl: (total_return_pct / 4.0).max(0.5),
+                costs: 0.1,
+                net_pnl: (total_return_pct / 4.0).max(0.4),
+                return_pct: (total_return_pct / 4.0).max(0.4),
+                reason: "TAKE_PROFIT".into(),
+                strategy_snapshot: None,
+            })
+            .collect();
         let result = BacktestResult {
             symbol: "BTCUSDT".into(),
             interval: interval_minutes,
             params: tr_engine::model::StrategyParams::default(),
-            trades: Vec::new(),
+            trades,
             total_return_pct,
             win_rate,
             profit_factor: 1.5,

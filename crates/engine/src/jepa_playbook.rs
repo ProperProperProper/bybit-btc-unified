@@ -354,6 +354,7 @@ fn build_playbook_from_tags(
     tags: &[JepaBarTag],
     interval_minutes: usize,
     report: &StagedResearchReport,
+    extra_candidates: &[(String, AlternativeGridParams, AlternativeGridParams, Vec<Trade>)],
 ) -> JepaRegimePlaybook {
     let dynamics_map = compute_regime_dynamics(tags);
 
@@ -380,6 +381,16 @@ fn build_playbook_from_tags(
             Some(cls.short_params.clone()),
             &cls.result.trades,
         ));
+    }
+    for (cand_id, long_p, short_p, trades) in extra_candidates {
+        if !trades.is_empty() {
+            candidates.push((
+                cand_id.clone(),
+                long_p.clone(),
+                Some(short_p.clone()),
+                trades.as_slice(),
+            ));
+        }
     }
 
     let mut best_by_regime: HashMap<
@@ -618,7 +629,20 @@ pub fn build_jepa_regime_playbook(
     report: &StagedResearchReport,
 ) -> JepaRegimePlaybook {
     let tags = tag_candles_jepa(candles);
-    build_playbook_from_tags(&tags, interval_minutes, report)
+    build_playbook_from_tags(&tags, interval_minutes, report, &[])
+}
+
+/// Builds the complete JEPA Regime Playbook evaluating both the current run's
+/// combined Long+Short winner and any complementary combined Long+Short library
+/// candidates replayed on the same candle window.
+pub fn build_jepa_regime_playbook_with_candidates(
+    candles: &[Bar],
+    interval_minutes: usize,
+    report: &StagedResearchReport,
+    extra_candidates: &[(String, AlternativeGridParams, AlternativeGridParams, Vec<Trade>)],
+) -> JepaRegimePlaybook {
+    let tags = tag_candles_jepa(candles);
+    build_playbook_from_tags(&tags, interval_minutes, report, extra_candidates)
 }
 
 /// Persists a `JepaRegimePlaybook` as pretty-printed JSON to `path`.
@@ -801,7 +825,7 @@ mod tests {
             make_trade(4000, -8.0),
         ];
         let report = make_report_with_trades(trades);
-        let playbook = build_playbook_from_tags(&tags, 30, &report);
+        let playbook = build_playbook_from_tags(&tags, 30, &report, &[]);
 
         let up_entry = playbook
             .regimes
