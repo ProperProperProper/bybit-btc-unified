@@ -377,16 +377,41 @@ hr {
   margin: 2.75rem 0;
 }
 
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+}
+
+.toc-toggle {
+  display: none;
+  padding: 0.35rem 0.65rem;
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink);
+  background: #ffffff;
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  cursor: pointer;
+}
+
 @media (max-width: 960px) {
+  .toc-toggle { display: inline-block; }
   #TOC {
-    position: static;
-    width: 100%;
-    height: auto;
-    border-right: none;
-    border-bottom: 1px solid var(--border);
+    display: none;
+    position: fixed;
+    top: 0;
+    left: 0;
+    width: 85vw;
+    max-width: 320px;
+    height: 100vh;
+    z-index: 999;
+    box-shadow: 4px 0 24px rgba(0, 0, 0, 0.15);
   }
-  body > *:not(#TOC) {
+  #TOC.open { display: block; }
+  body > *:not(#TOC):not(#read-progress) {
     margin-left: 0;
+    max-width: 100%;
     padding-left: 1.25rem;
     padding-right: 1.25rem;
   }
