@@ -867,7 +867,7 @@ impl BybitClient {
         qty: f64,
         retry_cancelled: bool,
     ) -> Result<bool> {
-        for _ in 0..10 {
+        for _ in 0..25 {
             if let Some((status, filled_qty)) = self.fetch_live_order_status(order_id).await? {
                 if status == "Filled" && filled_qty + 1e-9 >= qty {
                     return Ok(true);
@@ -892,7 +892,7 @@ impl BybitClient {
                     bail!("Bybit mirror order {order_id} ended with status {status}");
                 }
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
         }
         if let Err(cancel_err) = self.cancel_live_order(order_id).await {
             if let Ok(Some((status, filled_qty))) = self.fetch_live_order_status(order_id).await
@@ -946,13 +946,22 @@ impl BybitClient {
                 value["retMsg"].as_str().unwrap_or("unknown error")
             );
         }
-        let raw = value["result"]["list"]
+        let acct = value["result"]["list"]
             .as_array()
             .and_then(|list| list.first())
-            .and_then(|acct| acct["totalWalletBalance"].as_str())
             .ok_or_else(|| {
-                anyhow::anyhow!("Bybit wallet-balance response missing totalWalletBalance")
+                anyhow::anyhow!("Bybit wallet-balance response missing account entry")
             })?;
+        if let Some(avail) = acct["totalAvailableBalance"]
+            .as_str()
+            .and_then(|s| s.parse::<f64>().ok())
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            return Ok(avail);
+        }
+        let raw = acct["totalWalletBalance"].as_str().ok_or_else(|| {
+            anyhow::anyhow!("Bybit wallet-balance response missing totalWalletBalance")
+        })?;
         let balance: f64 = raw
             .parse()
             .context("invalid totalWalletBalance from Bybit")?;
@@ -1331,6 +1340,51 @@ impl BybitClient {
         });
         self.authenticated_post("/v5/position/trading-stop", body)
             .await
+    }
+
+    /// Installs exchange-side full-position protective stops for the armed `live_bot`.
+    /// Requires `armed == true` at the call boundary; `paper_bot` never calls
+    /// this method so `PAPER_ONLY` remains intact for paper trading.
+    pub async fn set_live_protective_stops_armed(
+        &self,
+        armed: bool,
+        entry_price: f64,
+        stop_loss_pct: f64,
+        take_profit_pct: f64,
+        is_long: bool,
+    ) -> Result<()> {
+        if !armed {
+            bail!("live protective stops blocked: live_bot is not armed");
+        }
+        if !entry_price.is_finite() || entry_price <= 0.0 {
+            bail!("invalid entry price for protective stops");
+        }
+        if !(0.0..1.0).contains(&stop_loss_pct) || !(0.0..1.0).contains(&take_profit_pct) {
+            bail!("invalid protective stop percentages");
+        }
+        let stop_loss = if is_long {
+            entry_price * (1.0 - stop_loss_pct)
+        } else {
+            entry_price * (1.0 + stop_loss_pct)
+        };
+        let take_profit = if is_long {
+            entry_price * (1.0 + take_profit_pct)
+        } else {
+            entry_price * (1.0 - take_profit_pct)
+        };
+        let body = serde_json::json!({
+            "category": BYBIT_CATEGORY,
+            "symbol": BYBIT_SYMBOL,
+            "tpslMode": "Full",
+            "positionIdx": 0,
+            "stopLoss": format!("{stop_loss:.1}"),
+            "slTriggerBy": "MarkPrice",
+            "takeProfit": format!("{take_profit:.1}"),
+            "tpTriggerBy": "MarkPrice"
+        });
+        self.authenticated_post("/v5/position/trading-stop", body)
+            .await
+            .map(|_| ())
     }
 
     /// Fetches Bybit v5 linear klines for a supported strategy timeframe (5m, 15m, 30m).
@@ -2583,10 +2637,10 @@ mod tests {
         };
         let addr = listener.local_addr().unwrap();
         let server = tokio::spawn(async move {
-            // 10 polling attempts on /v5/order/realtime (New) + 1 /v5/order/cancel (error)
+            // 25 polling attempts on /v5/order/realtime (New) + 1 /v5/order/cancel (error)
             // + 1 recovery /v5/order/realtime (Filled).
             let mut realtime_calls = 0usize;
-            for _ in 0..12 {
+            for _ in 0..27 {
                 let (mut sock, _) = listener.accept().await.unwrap();
                 let mut buf = vec![0u8; 4096];
                 let n = sock.read(&mut buf).await.unwrap();
@@ -2596,7 +2650,7 @@ mod tests {
                     r#"{"retCode":110001,"retMsg":"order not exists or too late to cancel","result":{}}"#
                 } else if first_line.contains("/v5/order/realtime") {
                     realtime_calls += 1;
-                    if realtime_calls <= 10 {
+                    if realtime_calls <= 25 {
                         r#"{"retCode":0,"retMsg":"OK","result":{"list":[{"orderId":"ord-1","orderStatus":"New","cumExecQty":"0"}]}}"#
                     } else {
                         r#"{"retCode":0,"retMsg":"OK","result":{"list":[{"orderId":"ord-1","orderStatus":"Filled","cumExecQty":"0.001"}]}}"#

@@ -510,10 +510,63 @@ fn record_order(
     }
 }
 
+fn should_execute_live_order(cli_armed: bool, is_armed: bool, reduce_only: bool) -> bool {
+    cli_armed && (is_armed || reduce_only)
+}
+
+async fn apply_live_protective_stops(
+    config_root: &std::path::Path,
+    client: &BybitClient,
+    armed: &Arc<AtomicBool>,
+    cli_armed: bool,
+    snap: &tr_engine::BotSnapshot,
+    ref_price: f64,
+    desired_is_long: bool,
+    reason: &str,
+) {
+    if !(cli_armed && armed.load(Ordering::SeqCst)) {
+        return;
+    }
+    let Some(params) = snap
+        .positions
+        .get(BYBIT_SYMBOL)
+        .and_then(|p| p.strategy_snapshot.as_ref())
+        .map(|s| &s.params)
+    else {
+        return;
+    };
+    let sl_pct = params.stop_loss_pct;
+    let tp_pct = params.take_profit_pct;
+    if !sl_pct.is_finite() || sl_pct <= 0.0 || !tp_pct.is_finite() || tp_pct <= 0.0 {
+        return;
+    }
+    let scaled_tp = tr_engine::exits::scale_tp_value(tp_pct);
+    if let Err(err) = client
+        .set_live_protective_stops_armed(true, ref_price, sl_pct, scaled_tp, desired_is_long)
+        .await
+    {
+        let msg = err.to_string();
+        eprintln!("[live_bot PROTECTIVE_STOP ERROR] ({reason}): {msg}");
+        append_audit_event(
+            config_root,
+            "PROTECTIVE_STOP_ERROR",
+            serde_json::json!({
+                "reason": reason,
+                "ref_price": ref_price,
+                "stop_loss_pct": sl_pct,
+                "take_profit_pct": scaled_tp,
+                "is_long": desired_is_long,
+                "error": msg,
+            }),
+        );
+    }
+}
+
 async fn execute_or_dry_run_order(
     config_root: &std::path::Path,
     client: &BybitClient,
     armed: &Arc<AtomicBool>,
+    cli_armed: bool,
     live_state: &Arc<RwLock<LiveAccountState>>,
     is_buy: bool,
     qty: f64,
@@ -528,7 +581,8 @@ async fn execute_or_dry_run_order(
     let side_str = if is_buy { "Buy" } else { "Sell" };
     let link_id = next_order_link_id(if reduce_only { "ro" } else { "en" });
     let is_armed = armed.load(Ordering::SeqCst);
-    if !is_armed {
+    let execute_live = should_execute_live_order(cli_armed, is_armed, reduce_only);
+    if !execute_live {
         println!(
             "[live_bot DRY-RUN] {} {:.3} BTC (reduceOnly={}) reason={}",
             side_str, rounded_qty, reduce_only, reason
@@ -622,6 +676,7 @@ async fn sync_and_reconcile_once(
     client: &BybitClient,
     runner: &PaperTradingRunner,
     armed: &Arc<AtomicBool>,
+    cli_armed: bool,
     live_state: &Arc<RwLock<LiveAccountState>>,
     exec_lock: &Arc<tokio::sync::Mutex<()>>,
     last_strategy_qty: &Arc<RwLock<Option<(String, f64)>>>,
@@ -638,11 +693,11 @@ async fn sync_and_reconcile_once(
             None
         }
     };
-    let (live_pos, leverage) = match client.live_btc_position_and_leverage().await {
-        Ok((p, lev)) => (p, lev),
+    let (pos_fetch_ok, live_pos, leverage) = match client.live_btc_position_and_leverage().await {
+        Ok((p, lev)) => (true, p, lev),
         Err(e) => {
             errors.push(format!("position: {e}"));
-            (None, None)
+            (false, None, None)
         }
     };
     let (closed_pnl_opt, daily_pnl_opt) = match client.fetch_closed_pnl(200).await {
@@ -721,7 +776,7 @@ async fn sync_and_reconcile_once(
         if let Some(lev) = leverage {
             st.leverage = Some(lev);
         }
-        if last_error.is_none() {
+        if pos_fetch_ok {
             st.position = live_pos.map(|(is_long, qty, entry_price)| LivePositionState {
                 side: if is_long { "LONG" } else { "SHORT" }.to_string(),
                 is_long,
@@ -741,7 +796,7 @@ async fn sync_and_reconcile_once(
     let tick_age_secs = now_epoch_secs().saturating_sub(snap.last_tick_ts.max(0) as u64);
     let skip_reason: Option<&str> = if last_error.is_some() {
         Some("sync_error")
-    } else if circuit_tripped {
+    } else if circuit_tripped && live_pos.is_none() {
         Some("circuit_breaker")
     } else if !snap.running {
         Some("runner_stopped")
@@ -792,6 +847,7 @@ async fn sync_and_reconcile_once(
                 config_root,
                 client,
                 armed,
+                cli_armed,
                 live_state,
                 !live_is_long,
                 live_qty,
@@ -801,6 +857,17 @@ async fn sync_and_reconcile_once(
             .await;
         }
         (Some((want_long, want_qty, ref_price)), None) => {
+            if circuit_tripped {
+                append_audit_event(
+                    config_root,
+                    "BLOCKED_CIRCUIT_BREAKER",
+                    serde_json::json!({
+                        "reason": "STRATEGY_ENTRY",
+                        "want_qty": want_qty,
+                    }),
+                );
+                return;
+            }
             if should_block_opening_short(want_long, false, &snap) {
                 eprintln!("[live_bot BLOCKED_SHORT_IN_UPTREND] Refused STRATEGY_ENTRY short in uptrend");
                 append_audit_event(
@@ -877,19 +944,32 @@ async fn sync_and_reconcile_once(
                 want_qty,
             );
             if target_qty >= 0.001 {
-                if execute_or_dry_run_order(
-                    config_root,
-                    client,
-                    armed,
-                    live_state,
-                    want_long,
-                    target_qty,
-                    false,
-                    "STRATEGY_ENTRY",
-                )
-                .await
-                .is_ok()
-                {
+                if matches!(
+                    execute_or_dry_run_order(
+                        config_root,
+                        client,
+                        armed,
+                        cli_armed,
+                        live_state,
+                        want_long,
+                        target_qty,
+                        false,
+                        "STRATEGY_ENTRY",
+                    )
+                    .await,
+                    Ok(true)
+                ) {
+                    apply_live_protective_stops(
+                        config_root,
+                        client,
+                        armed,
+                        cli_armed,
+                        &snap,
+                        ref_price,
+                        want_long,
+                        "STRATEGY_ENTRY",
+                    )
+                    .await;
                     let pos_entry_key = snap
                         .positions
                         .get(BYBIT_SYMBOL)
@@ -909,6 +989,7 @@ async fn sync_and_reconcile_once(
                     config_root,
                     client,
                     armed,
+                    cli_armed,
                     live_state,
                     !live_is_long,
                     live_qty,
@@ -919,9 +1000,21 @@ async fn sync_and_reconcile_once(
                 if close_res.is_err() {
                     return;
                 }
+                if circuit_tripped {
+                    append_audit_event(
+                        config_root,
+                        "BLOCKED_CIRCUIT_BREAKER",
+                        serde_json::json!({
+                            "reason": "STRATEGY_FLIP_OPEN",
+                            "want_qty": want_qty,
+                        }),
+                    );
+                    return;
+                }
                 if close_was_armed && !armed.load(Ordering::SeqCst) {
                     return;
                 }
+                let mut flip_wallet_balance = wallet_balance;
                 if armed.load(Ordering::SeqCst) {
                     match client.live_btc_position_details().await {
                         Ok(Some((_, rem, _))) if to_milli_lots(rem) >= 1 => {
@@ -966,6 +1059,21 @@ async fn sync_and_reconcile_once(
                             return;
                         }
                         _ => {}
+                    }
+                    // Re-fetch post-close wallet balance before sizing STRATEGY_FLIP_OPEN
+                    if cli_armed {
+                        match client.live_wallet_balance().await {
+                            Ok(wb) if wb.is_finite() && wb > 0.0 => {
+                                flip_wallet_balance = Some(wb);
+                                if let Ok(mut st) = live_state.write() {
+                                    st.wallet_balance = Some(wb);
+                                }
+                            }
+                            Ok(_) => {}
+                            Err(e) => {
+                                eprintln!("[live_bot FLIP] Failed to re-fetch wallet balance after close (using pre-close balance): {e}");
+                            }
+                        }
                     }
                 }
                 if should_block_opening_short(want_long, false, &snap) {
@@ -1038,25 +1146,38 @@ async fn sync_and_reconcile_once(
                     return;
                 }
                 let target_qty = compute_live_target_qty(
-                    wallet_balance,
+                    flip_wallet_balance,
                     leverage,
                     ref_price,
                     want_qty,
                 );
                 if target_qty >= 0.001 {
-                    if execute_or_dry_run_order(
-                        config_root,
-                        client,
-                        armed,
-                        live_state,
-                        want_long,
-                        target_qty,
-                        false,
-                        "STRATEGY_FLIP_OPEN",
-                    )
-                    .await
-                    .is_ok()
-                    {
+                    if matches!(
+                        execute_or_dry_run_order(
+                            config_root,
+                            client,
+                            armed,
+                            cli_armed,
+                            live_state,
+                            want_long,
+                            target_qty,
+                            false,
+                            "STRATEGY_FLIP_OPEN",
+                        )
+                        .await,
+                        Ok(true)
+                    ) {
+                        apply_live_protective_stops(
+                            config_root,
+                            client,
+                            armed,
+                            cli_armed,
+                            &snap,
+                            ref_price,
+                            want_long,
+                            "STRATEGY_FLIP_OPEN",
+                        )
+                        .await;
                         let pos_entry_key = snap
                             .positions
                             .get(BYBIT_SYMBOL)
@@ -1075,14 +1196,33 @@ async fn sync_and_reconcile_once(
                     .get(BYBIT_SYMBOL)
                     .map(|p| p.entry_time.clone())
                     .unwrap_or_default();
-                let strat_qty_changed = last_strategy_qty
-                    .read()
-                    .ok()
-                    .map(|prev| match &*prev {
-                        Some((k, q)) => *k != pos_entry_key || (*q - want_qty).abs() >= 1e-6,
-                        None => true,
-                    })
-                    .unwrap_or(true);
+                let strat_qty_changed = {
+                    let mut seeded = false;
+                    let changed = if let Ok(mut prev) = last_strategy_qty.write() {
+                        match &*prev {
+                            Some((k, q)) => *k != pos_entry_key || (*q - want_qty).abs() >= 1e-6,
+                            None => {
+                                *prev = Some((pos_entry_key.clone(), want_qty));
+                                seeded = true;
+                                false
+                            }
+                        }
+                    } else {
+                        false
+                    };
+                    if seeded {
+                        append_audit_event(
+                            config_root,
+                            "SEED_STRATEGY_QTY",
+                            serde_json::json!({
+                                "entry_time": pos_entry_key,
+                                "want_qty": want_qty,
+                                "live_qty": live_qty,
+                            }),
+                        );
+                    }
+                    changed
+                };
                 if strat_qty_changed {
                     let full_live_qty = compute_live_target_qty(
                         wallet_balance,
@@ -1104,6 +1244,7 @@ async fn sync_and_reconcile_once(
                             config_root,
                             client,
                             armed,
+                            cli_armed,
                             live_state,
                             !live_is_long,
                             ((-delta_lots) as f64) / 1000.0,
@@ -1113,7 +1254,17 @@ async fn sync_and_reconcile_once(
                         .await
                         .is_ok()
                     } else if delta_lots >= 1 {
-                        if should_block_opening_short(want_long, false, &snap) {
+                        if circuit_tripped {
+                            append_audit_event(
+                                config_root,
+                                "BLOCKED_CIRCUIT_BREAKER",
+                                serde_json::json!({
+                                    "reason": "STRATEGY_SCALE_IN",
+                                    "delta_btc": (delta_lots as f64) / 1000.0,
+                                }),
+                            );
+                            false
+                        } else if should_block_opening_short(want_long, false, &snap) {
                             eprintln!("[live_bot BLOCKED_SHORT_IN_UPTREND] Refused STRATEGY_SCALE_IN short in uptrend");
                             append_audit_event(
                                 config_root,
@@ -1182,6 +1333,7 @@ async fn sync_and_reconcile_once(
                                 config_root,
                                 client,
                                 armed,
+                                cli_armed,
                                 live_state,
                                 want_long,
                                 (delta_lots as f64) / 1000.0,
@@ -1541,6 +1693,7 @@ fn main() {
             &client,
             &runner,
             &armed,
+            cfg.arm_live,
             &live_state,
             &exec_lock,
             &last_strategy_qty,
@@ -1574,20 +1727,42 @@ fn main() {
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::interrupt()).ok();
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()).ok();
+        let mut last_seen_desired: Option<(bool, i64)> = None;
+        let mut last_full_sync = tokio::time::Instant::now();
+        let mut first_run = true;
         loop {
-            sync_strategy_from_paper_root(&cfg.config_root);
-            sync_and_reconcile_once(
-                &cfg.config_root,
-                &client,
-                &runner,
-                &armed,
-                &live_state,
-                &exec_lock,
-                &last_strategy_qty,
-                cfg.tick_secs,
-                cfg.max_daily_loss_usd,
-            )
-            .await;
+            let current_desired = desired_position_from_snapshot(&runner.get_snapshot())
+                .ok()
+                .flatten()
+                .map(|(is_long, qty, _)| (is_long, to_milli_lots(qty)));
+            let desired_changed = current_desired != last_seen_desired;
+            let full_sync_due =
+                first_run || last_full_sync.elapsed() >= Duration::from_secs(cfg.tick_secs);
+
+            if desired_changed || full_sync_due {
+                sync_strategy_from_paper_root(&cfg.config_root);
+                sync_and_reconcile_once(
+                    &cfg.config_root,
+                    &client,
+                    &runner,
+                    &armed,
+                    cfg.arm_live,
+                    &live_state,
+                    &exec_lock,
+                    &last_strategy_qty,
+                    cfg.tick_secs,
+                    cfg.max_daily_loss_usd,
+                )
+                .await;
+                last_seen_desired = desired_position_from_snapshot(&runner.get_snapshot())
+                    .ok()
+                    .flatten()
+                    .map(|(is_long, qty, _)| (is_long, to_milli_lots(qty)));
+                if full_sync_due {
+                    last_full_sync = tokio::time::Instant::now();
+                    first_run = false;
+                }
+            }
 
             tokio::select! {
                 _ = async {
@@ -1616,7 +1791,7 @@ fn main() {
                     }
                     break;
                 }
-                _ = tokio::time::sleep(Duration::from_secs(cfg.tick_secs)) => {}
+                _ = tokio::time::sleep(Duration::from_secs(2)) => {}
             }
         }
     });
@@ -1909,5 +2084,23 @@ mod tests {
         // Invalid ref_price returns 0.0
         assert_eq!(compute_live_target_qty(Some(1000.0), Some(10.0), 0.0, 0.01), 0.0);
         assert_eq!(compute_live_target_qty(Some(1000.0), Some(10.0), f64::NAN, 0.01), 0.0);
+    }
+
+    #[test]
+    fn reduce_only_exits_permitted_when_cli_armed_and_disarmed_but_blocked_when_not_cli_armed() {
+        // Started with --arm-live, currently armed: both opening and reduce-only execute live
+        assert!(should_execute_live_order(true, true, false));
+        assert!(should_execute_live_order(true, true, true));
+
+        // Started with --arm-live, later disarmed (/api/disarm or circuit breaker):
+        // reduce-only exits MUST still execute live; opening orders stay DRY_RUN
+        assert!(should_execute_live_order(true, false, true));
+        assert!(!should_execute_live_order(true, false, false));
+
+        // Started in pure dry-run mode (!cli_armed): ALL orders stay DRY_RUN
+        assert!(!should_execute_live_order(false, false, true));
+        assert!(!should_execute_live_order(false, false, false));
+        assert!(!should_execute_live_order(false, true, true));
+        assert!(!should_execute_live_order(false, true, false));
     }
 }
