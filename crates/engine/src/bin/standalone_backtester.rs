@@ -850,10 +850,17 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                 s.next_run_at = Some(Instant::now() + Duration::from_secs(5 * 60));
             }
             Err(e) => {
+                eprintln!("[backtester] cycle failed: {e}");
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                s.state = RunState::Failed {
-                    error: e.to_string(),
-                };
+                if let Some(ref report) = s.report {
+                    s.state = RunState::Complete {
+                        run_id: report.run_id.clone(),
+                    };
+                } else {
+                    s.state = RunState::Failed {
+                        error: e.to_string(),
+                    };
+                }
                 s.next_run_at = Some(Instant::now() + Duration::from_secs(5 * 60));
             }
         }
