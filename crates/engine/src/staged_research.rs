@@ -609,7 +609,10 @@ fn optimize_combined_long_short(
                 let profitable_regimes = count_profitable_regimes(&result);
                 let coverage_multiplier =
                     1.0 + 0.15 * profitable_regimes.saturating_sub(1) as f64;
-                let score = risk_adjusted_score(&result) * coverage_multiplier;
+                let trade_activity_mult =
+                    ((result.trades.len().min(30) as f64) / 7.0).sqrt().clamp(0.75, 1.85);
+                let score =
+                    risk_adjusted_score(&result) * coverage_multiplier * trade_activity_mult;
                 let is_better = best.as_ref().is_none_or(
                     |(best_eligible, best_both, best_score, _, _, _, _, _)| {
                         (eligible && !*best_eligible)
