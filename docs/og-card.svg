@@ -1,0 +1,58 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 630" width="1200" height="630">
+  <rect width="1200" height="630" fill="#FAFAF8"/>
+  <!-- Top editorial rule -->
+  <rect x="64" y="54" width="1072" height="5" fill="#1A1A18"/>
+
+  <!-- Eyebrow -->
+  <text x="64" y="108" fill="#5C5C56" font-family="Helvetica Neue, Arial, sans-serif" font-size="18" font-weight="700" letter-spacing="4">
+    OPEN-SOURCE QUANTITATIVE TRADING ARCHITECTURE
+  </text>
+
+  <!-- Headline -->
+  <text x="64" y="206" fill="#1A1A18" font-family="Helvetica Neue, Arial, sans-serif" font-size="76" font-weight="800" letter-spacing="-1.5">
+    My JEPA Trader
+  </text>
+
+  <!-- Subtitle -->
+  <text x="64" y="264" fill="#3A3A35" font-family="Georgia, serif" font-style="italic" font-size="28">
+    Deterministic, Regime-Aware Crypto Trading in Rust &amp; PyTorch MPS
+  </text>
+
+  <!-- Subtle architectural curve on right -->
+  <path d="M 760,340 C 830,320 870,250 940,260 C 1010,270 1050,180 1136,165" fill="none" stroke="#1E40AF" stroke-width="4"/>
+  <path d="M 760,370 C 840,350 890,300 960,295 C 1030,290 1070,235 1136,220" fill="none" stroke="#B45309" stroke-width="2.5" stroke-dasharray="7 7" opacity="0.75"/>
+  <circle cx="940" cy="260" r="6" fill="#FAFAF8" stroke="#1E40AF" stroke-width="3"/>
+  <circle cx="1055" cy="200" r="6" fill="#FAFAF8" stroke="#1E40AF" stroke-width="3"/>
+
+  <!-- 4 Spec Cards -->
+  <g transform="translate(64, 380)">
+    <rect x="0" y="0" width="250" height="128" rx="6" fill="#F4F3EF" stroke="#E4E2DA" stroke-width="1.5"/>
+    <text x="20" y="42" fill="#1E40AF" font-family="Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">DUAL-STACK JEPA</text>
+    <text x="20" y="76" fill="#1A1A18" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="800">Rust + PyTorch</text>
+    <text x="20" y="106" fill="#5C5C56" font-family="Helvetica Neue, Arial, sans-serif" font-size="15">Path Signatures + MPS</text>
+
+    <rect x="274" y="0" width="250" height="128" rx="6" fill="#F4F3EF" stroke="#E4E2DA" stroke-width="1.5"/>
+    <text x="294" y="42" fill="#1E40AF" font-family="Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">STAGED RESEARCH</text>
+    <text x="294" y="76" fill="#1A1A18" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="800">30k / 5 min</text>
+    <text x="294" y="106" fill="#5C5C56" font-family="Helvetica Neue, Arial, sans-serif" font-size="15">70/30 Blind OOS + DD Gate</text>
+
+    <rect x="548" y="0" width="250" height="128" rx="6" fill="#F4F3EF" stroke="#E4E2DA" stroke-width="1.5"/>
+    <text x="568" y="42" fill="#1E40AF" font-family="Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">HARD INVARIANTS</text>
+    <text x="568" y="76" fill="#1A1A18" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="800">L+S · Zero BBO</text>
+    <text x="568" y="106" fill="#5C5C56" font-family="Helvetica Neue, Arial, sans-serif" font-size="15">100% Deterministic Math</text>
+
+    <rect x="822" y="0" width="250" height="128" rx="6" fill="#F4F3EF" stroke="#E4E2DA" stroke-width="1.5"/>
+    <text x="842" y="42" fill="#1E40AF" font-family="Helvetica Neue, Arial, sans-serif" font-size="14" font-weight="700" letter-spacing="1.5">LIVE GUARDRAILS</text>
+    <text x="842" y="76" fill="#1A1A18" font-family="Helvetica Neue, Arial, sans-serif" font-size="22" font-weight="800">Fail-Closed</text>
+    <text x="842" y="106" fill="#5C5C56" font-family="Helvetica Neue, Arial, sans-serif" font-size="15">Disarmed by Default</text>
+  </g>
+
+  <!-- Footer -->
+  <line x1="64" y1="556" x2="1136" y2="556" stroke="#E4E2DA" stroke-width="1.5"/>
+  <text x="64" y="592" fill="#5C5C56" font-family="Menlo, Monaco, monospace" font-size="16">
+    github.com/ProperProperProper/bybit-btc-unified
+  </text>
+  <text x="1136" y="592" text-anchor="end" fill="#1A1A18" font-family="Helvetica Neue, Arial, sans-serif" font-size="16" font-weight="700">
+    MIT / Apache-2.0 · Full 12-Chapter Technical Manual
+  </text>
+</svg>

@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="generator" content="pandoc 3.15" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
-  <title>My JEPA Trader</title>
+  <title>My JEPA Trader — Deterministic, Regime-Aware Crypto Trading Engine</title>
   <style>
     /* Default styles provided by pandoc.
     ** See https://pandoc.org/MANUAL.html#variables-for-html for config info.
@@ -99,21 +99,79 @@
     code span.wa { color: #60a0b0; font-weight: bold; font-style: italic; } /* Warning */
   </style>
   <link rel="stylesheet" href="style.css" />
+  <meta property="og:type" content="website" />
+  <meta property="og:title" content="My JEPA Trader — Deterministic, Regime-Aware Crypto Trading in Rust &amp; PyTorch" />
+  <meta property="og:description" content="Open-source 12-chapter technical manual &amp; Rust/PyTorch MPS trading engine: Depth-2 Path Signatures, Neural JEPA, OOS-calibrated Fakeout/Fast-Exit gates, 30k-combo staged backtester, and fail-closed live guardrails." />
+  <meta property="og:url" content="https://properproperproper.github.io/bybit-btc-unified/" />
+  <meta property="og:image" content="https://properproperproper.github.io/bybit-btc-unified/og-card.png" />
+  <meta property="og:image:width" content="1200" />
+  <meta property="og:image:height" content="630" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="My JEPA Trader — Rust &amp; PyTorch MPS Trading Architecture" />
+  <meta name="twitter:description" content="Deterministic, regime-aware crypto trading engine with Joint-Embedding Predictive Architectures, combined L+S execution, zero BBO dependency, and fail-closed live guardrails." />
+  <meta name="twitter:image" content="https://properproperproper.github.io/bybit-btc-unified/og-card.png" />
+  <script>
+    window.addEventListener("scroll", function () {
+      var bar = document.getElementById("read-progress");
+      if (!bar) return;
+      var h = document.documentElement;
+      var pct = (h.scrollTop / (h.scrollHeight - h.clientHeight)) * 100;
+      bar.style.width = Math.min(100, Math.max(0, pct)) + "%";
+    });
+  </script>
 </head>
 <body>
+<div id="read-progress" aria-hidden="true"></div>
+
 <nav class="top-bar" aria-label="Repository links">
   <div class="top-bar-inner">
-    <span class="brand">My JEPA Trader</span>
+    <span class="brand">MY JEPA TRADER</span>
     <div class="top-links">
       <a class="link-btn" href="https://github.com/ProperProperProper/bybit-btc-unified" target="_blank" rel="noopener">GitHub Repo</a>
-      <a class="link-btn link-btn-sponsor" href="https://github.com/sponsors/ProperProperProper" target="_blank" rel="noopener">Sponsor</a>
+      <a class="link-btn link-btn-sponsor" href="https://github.com/sponsors/ProperProperProper" target="_blank" rel="noopener">♥ Sponsor</a>
     </div>
   </div>
 </nav>
+
+<section class="hero">
+  <div class="hero-eyebrow">OPEN-SOURCE TECHNICAL MANUAL &amp; PRODUCTION ENGINE</div>
+  <h1 class="hero-title">My JEPA Trader</h1>
+  <p class="hero-lead">
+    A deterministic, regime-aware crypto trading architecture built in <strong>Rust</strong> and <strong>PyTorch MPS</strong>—pairing causal Depth-2 Path Signatures with Joint-Embedding Predictive Architectures, blind out-of-sample calibration, and fail-closed live guardrails.
+  </p>
+
+  <div class="hero-actions">
+    <a class="cta-primary" href="#chapter-1-why-jepa-for-algorithmic-trading">Start Reading (Chapter 1) →</a>
+    <a class="cta-secondary" href="https://github.com/ProperProperProper/bybit-btc-unified" target="_blank" rel="noopener">View Source on GitHub</a>
+    <a class="cta-sponsor" href="https://github.com/sponsors/ProperProperProper" target="_blank" rel="noopener">♥ Sponsor Project</a>
+  </div>
+
+  <div class="spec-grid">
+    <div class="spec-card">
+      <div class="spec-label">DUAL-STACK JEPA</div>
+      <div class="spec-value">Rust + PyTorch MPS</div>
+      <div class="spec-sub">Depth-2 Path Signatures, Lévy Area &amp; daily Transformer retraining</div>
+    </div>
+    <div class="spec-card">
+      <div class="spec-label">STAGED BACKTESTER</div>
+      <div class="spec-value">30,000 / 5 min</div>
+      <div class="spec-sub">70/30 blind OOS, Log-Calmar × Wilson WR, &lt;4.99% DD gate</div>
+    </div>
+    <div class="spec-card">
+      <div class="spec-label">HARD INVARIANTS</div>
+      <div class="spec-value">L+S · Zero BBO</div>
+      <div class="spec-sub">Always combined Long + Short, 100% deterministic math</div>
+    </div>
+    <div class="spec-card">
+      <div class="spec-label">LIVE GUARDRAILS</div>
+      <div class="spec-value">Fail-Closed</div>
+      <div class="spec-sub">Disarmed by default, 20% daily loss breaker, abstain-by-default ML</div>
+    </div>
+  </div>
+</section>
 <header id="title-block-header">
-<h1 class="title">My JEPA Trader</h1>
-<p class="subtitle">Building a Deterministic, Regime-Aware Crypto
-Trading Engine with Joint-Embedding Predictive Architectures</p>
+<h1 class="title">My JEPA Trader — Deterministic, Regime-Aware Crypto
+Trading Engine</h1>
 </header>
 <nav id="TOC" role="doc-toc">
 <ul>
