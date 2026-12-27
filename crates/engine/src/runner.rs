@@ -401,6 +401,8 @@ impl BotSnapshot {
 pub enum BotCommand {
     Start,
     Stop,
+    /// Reset shadow paper balance & trade history to a target balance (e.g. actual Bybit wallet balance).
+    ResetBalance(f64),
     /// Flush the complete in-memory paper state before ending the runner.
     Shutdown(std::sync::mpsc::Sender<()>),
     SwitchSymbol(String),
@@ -574,6 +576,17 @@ impl PaperTradingRunner {
                                         }
                                         tracing::info!("Unattended Runner: Bot stopped");
                                     }
+                                    BotCommand::ResetBalance(balance) => {
+                                        if balance.is_finite() && balance > 0.0 {
+                                            bot.paper_balance = balance;
+                                            bot.total_super_balance = balance;
+                                            bot.trade_history.clear();
+                                            if let Err(error) = bot.persist_state() {
+                                                tracing::error!(%error, "Failed to persist reset balance state");
+                                            }
+                                            tracing::info!(balance, "Unattended Runner: Reset balance to actual account");
+                                        }
+                                    }
                                     BotCommand::Shutdown(ack) => {
                                         bot.shutdown_research_child();
                                         if let Err(error) = bot.persist_state() {
@@ -702,6 +715,19 @@ impl PaperTradingRunner {
         // startup reconciliation failed, so do not publish an optimistic
         // running state from this controller handle.
         let _ = self.cmd_tx.send(BotCommand::Start);
+    }
+
+    /// Resets the shadow paper balance and trade history to a target balance.
+    pub fn reset_balance(&self, balance: f64) {
+        if balance.is_finite() && balance > 0.0 {
+            if self.cmd_tx.send(BotCommand::ResetBalance(balance)).is_ok()
+                && let Ok(mut snapshot) = self.snapshot.write()
+            {
+                snapshot.paper_balance = balance;
+                snapshot.total_super_balance = balance;
+                snapshot.trade_history.clear();
+            }
+        }
     }
 
     /// Sends a command to pause/stop the bot.

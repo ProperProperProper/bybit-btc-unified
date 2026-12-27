@@ -1510,6 +1510,7 @@ fn spawn_web_gui(
                     append_audit_event(&config_root, "CONTROL", serde_json::json!({"action": "disarm"}));
                     ("200 OK", "application/json", r#"{"ok":true,"armed":false}"#.to_string())
                 } else if first_line.starts_with("POST /api/reset ") {
+                    let mut reset_bal: Option<f64> = None;
                     if let Ok(mut st) = live_state.write() {
                         st.circuit_breaker_tripped = false;
                         st.daily_realized_pnl = 0.0;
@@ -1517,12 +1518,26 @@ fn spawn_web_gui(
                         st.orders.clear();
                         st.equity_history.clear();
                         st.closed_pnl.clear();
+                        reset_bal = st.wallet_balance.filter(|b| b.is_finite() && *b > 0.0);
                     }
-                    append_audit_event(&config_root, "CONTROL", serde_json::json!({"action": "reset"}));
+                    if let Some(bal) = reset_bal {
+                        runner.reset_balance(bal);
+                    }
+                    append_audit_event(
+                        &config_root,
+                        "CONTROL",
+                        serde_json::json!({"action": "reset", "reset_balance": reset_bal}),
+                    );
                     (
                         "200 OK",
                         "application/json",
-                        r#"{"ok":true,"reset":true,"circuit_breaker_tripped":false}"#.to_string(),
+                        serde_json::json!({
+                            "ok": true,
+                            "reset": true,
+                            "circuit_breaker_tripped": false,
+                            "reset_balance": reset_bal
+                        })
+                        .to_string(),
                     )
                 } else if first_line.starts_with("POST /api/flatten ") {
                     armed.store(false, Ordering::SeqCst);
