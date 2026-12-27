@@ -517,7 +517,7 @@ fn optimize_combined_long_short(
     let long_cand = long_ranked.first().map(|(c, _)| *c)?;
     let short_cand = short_ranked.first().map(|(c, _)| *c)?;
 
-    let merge_distinct_entries =
+    let merge_gap_filling =
         |ranked: &[(&StagedCandidateReport, f64)], max_entries: usize| -> AlternativeGridParams {
             let mut merged = ranked[0].0.params.clone();
             let mut seen_entry_disc = std::collections::HashSet::new();
@@ -528,14 +528,51 @@ fn optimize_combined_long_short(
             for ex in &merged.exits {
                 seen_exit_disc.insert(std::mem::discriminant(ex));
             }
-            for (cand, _) in ranked.iter().skip(1) {
-                if merged.entries.len() >= max_entries && merged.exits.len() >= 2 {
+            let mut covered_ts: Vec<i64> = ranked[0]
+                .0
+                .result
+                .trades
+                .iter()
+                .filter_map(|t| t.entry_time.parse::<i64>().ok())
+                .collect();
+
+            // Greedily pick the next profitable candidate that fills the most uncovered time gaps
+            // (trades at least 4h away from already-covered entries).
+            while merged.entries.len() < max_entries {
+                let mut best_next: Option<(&StagedCandidateReport, usize, f64)> = None;
+                for &(cand, cscore) in ranked.iter().skip(1) {
+                    if cand.result.total_return_pct <= 0.0 || cand.result.contains_liquidation() {
+                        continue;
+                    }
+                    let has_new_entry = cand
+                        .params
+                        .entries
+                        .iter()
+                        .any(|e| !seen_entry_disc.contains(&std::mem::discriminant(e)));
+                    if !has_new_entry {
+                        continue;
+                    }
+                    let gap_fills = cand
+                        .result
+                        .trades
+                        .iter()
+                        .filter(|t| t.net_pnl > 0.0)
+                        .filter_map(|t| t.entry_time.parse::<i64>().ok())
+                        .filter(|&et| {
+                            covered_ts.iter().all(|&ct| (et - ct).abs() >= 4 * 3600)
+                        })
+                        .count();
+                    let is_better = best_next.as_ref().is_none_or(|(_, bg, bs)| {
+                        gap_fills > *bg || (gap_fills == *bg && cscore > *bs)
+                    });
+                    if is_better {
+                        best_next = Some((cand, gap_fills, cscore));
+                    }
+                }
+                let Some((chosen, _, _)) = best_next else {
                     break;
-                }
-                if cand.result.total_return_pct <= 0.0 || cand.result.contains_liquidation() {
-                    continue;
-                }
-                for e in &cand.params.entries {
+                };
+                for e in &chosen.params.entries {
                     if merged.entries.len() >= max_entries {
                         break;
                     }
@@ -543,12 +580,17 @@ fn optimize_combined_long_short(
                         merged.entries.push(*e);
                     }
                 }
-                for ex in &cand.params.exits {
+                for ex in &chosen.params.exits {
                     if merged.exits.len() >= 2 {
                         break;
                     }
                     if seen_exit_disc.insert(std::mem::discriminant(ex)) {
                         merged.exits.push(*ex);
+                    }
+                }
+                for t in &chosen.result.trades {
+                    if let Ok(et) = t.entry_time.parse::<i64>() {
+                        covered_ts.push(et);
                     }
                 }
             }
@@ -560,8 +602,8 @@ fn optimize_combined_long_short(
         short_cand.params.clone(),
     )];
     for max_entries in [2usize, 3usize] {
-        let ens_long = merge_distinct_entries(&long_ranked, max_entries);
-        let ens_short = merge_distinct_entries(&short_ranked, max_entries);
+        let ens_long = merge_gap_filling(&long_ranked, max_entries);
+        let ens_short = merge_gap_filling(&short_ranked, max_entries);
         if ens_long.entries.len() > 1 || ens_short.entries.len() > 1 {
             candidate_pairs.push((ens_long, ens_short));
         }
@@ -571,43 +613,38 @@ fn optimize_combined_long_short(
     let jepa_tags = crate::jepa_analyzer::tag_candles_jepa(window);
     let ts_to_regime: std::collections::HashMap<i64, crate::jepa_analyzer::JepaRegime> =
         jepa_tags.iter().map(|t| (t.ts, t.regime)).collect();
-    // Pre-identify sustained (>= 6 bar) Trending Up and Trending Down episodes for missed-opportunity scoring
-    let mut trend_episodes: Vec<(i64, i64)> = Vec::new();
-    {
-        let mut idx = 0usize;
-        while idx < jepa_tags.len() {
-            let reg = jepa_tags[idx].regime;
-            if reg == crate::jepa_analyzer::JepaRegime::TrendingUp
-                || reg == crate::jepa_analyzer::JepaRegime::TrendingDown
-            {
-                let start = idx;
-                while idx < jepa_tags.len() && jepa_tags[idx].regime == reg {
-                    idx += 1;
-                }
-                if idx - start >= 6 {
-                    trend_episodes.push((jepa_tags[start].ts, jepa_tags[idx - 1].ts));
-                }
-            } else {
-                idx += 1;
+    let max_idle_gap_factor = |res: &BacktestResult| -> f64 {
+        let start_ts = window
+            .get(config.warmup_start)
+            .map(|b| b.ts)
+            .unwrap_or(0);
+        let end_ts = window.last().map(|b| b.ts).unwrap_or(start_ts);
+        let mut intervals: Vec<(i64, i64)> = res
+            .trades
+            .iter()
+            .filter_map(|t| {
+                let et = t.entry_time.parse::<i64>().ok()?;
+                let xt = t.exit_time.parse::<i64>().unwrap_or(et).max(et);
+                Some((et, xt))
+            })
+            .collect();
+        if intervals.is_empty() || end_ts <= start_ts {
+            return 0.25;
+        }
+        intervals.sort_by_key(|&(et, _)| et);
+        let mut max_gap_secs = (intervals[0].0 - start_ts).max(0);
+        let mut cur_end = intervals[0].1;
+        for &(et, xt) in intervals.iter().skip(1) {
+            if et > cur_end {
+                max_gap_secs = max_gap_secs.max(et - cur_end);
+            }
+            if xt > cur_end {
+                cur_end = xt;
             }
         }
-    }
-    let opportunity_capture_mult = |res: &BacktestResult| -> f64 {
-        if trend_episodes.is_empty() {
-            return 1.0;
-        }
-        let captured = trend_episodes
-            .iter()
-            .filter(|&&(s_ts, e_ts)| {
-                res.trades.iter().any(|t| {
-                    t.net_pnl > 0.0
-                        && t.entry_time
-                            .parse::<i64>()
-                            .is_ok_and(|et| et >= s_ts && et <= e_ts)
-                })
-            })
-            .count();
-        1.0 + 0.25 * (captured as f64 / trend_episodes.len() as f64)
+        max_gap_secs = max_gap_secs.max((end_ts - cur_end).max(0));
+        let max_gap_hours = (max_gap_secs as f64) / 3600.0;
+        (12.0 / max_gap_hours.max(12.0)).powf(0.75)
     };
     let count_profitable_regimes = |res: &BacktestResult| -> usize {
         let mut pnl_by_regime: std::collections::HashMap<crate::jepa_analyzer::JepaRegime, f64> =
@@ -692,9 +729,9 @@ fn optimize_combined_long_short(
                     risk_adjusted_score(&result)
                 };
                 let blended_score = 0.45 * risk_adjusted_score(&result) + 0.55 * oos_score;
-                let opp_mult = opportunity_capture_mult(&result);
+                let gap_mult = max_idle_gap_factor(&result);
                 let score =
-                    blended_score * coverage_multiplier * trade_activity_mult * opp_mult;
+                    blended_score * coverage_multiplier * trade_activity_mult * gap_mult;
                 let is_better = best.as_ref().is_none_or(
                     |(best_eligible, best_both, best_score, _, _, _, _, _)| {
                         (eligible && !*best_eligible)
