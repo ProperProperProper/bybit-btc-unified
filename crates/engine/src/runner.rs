@@ -579,8 +579,6 @@ impl PaperTradingRunner {
                                         } else {
                                             tracing::info!("Unattended Runner: durable shutdown checkpoint complete");
                                         }
-                                        bot.running = false;
-                                        bot.status_message = "Bot stopped".into();
                                         let _ = ack.send(());
                                         break;
                                     }
