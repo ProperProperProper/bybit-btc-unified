@@ -932,7 +932,9 @@ fn micro_mutate_params(base: &AlternativeGridParams) -> Vec<AlternativeGridParam
         if delta_levels != base.levels {
             let mut cand = base.clone();
             cand.levels = delta_levels;
-            if cand.validate().is_ok() {
+            let mut check = cand.clone();
+            check.direction = crate::model::TradeDirection::Combined;
+            if check.validate().is_ok() {
                 mutations.push(cand);
             }
         }
@@ -970,8 +972,12 @@ fn micro_mutate_params(base: &AlternativeGridParams) -> Vec<AlternativeGridParam
                 }
                 _ => false,
             };
-            if mutated && cand.validate().is_ok() {
-                mutations.push(cand);
+            if mutated {
+                let mut check = cand.clone();
+                check.direction = crate::model::TradeDirection::Combined;
+                if check.validate().is_ok() {
+                    mutations.push(cand);
+                }
             }
         }
     }
@@ -2457,8 +2463,10 @@ fn parameter_only_refinements(
             if refinements.len() >= STAGED_PARAMETER_REFINEMENT_BUDGET {
                 break;
             }
+            let mut check = candidate.clone();
+            check.direction = crate::model::TradeDirection::Combined;
             if strategy_family_signature(&candidate) != parent_signature
-                || candidate.validate_for_promotion().is_err()
+                || check.validate_for_promotion().is_err()
             {
                 continue;
             }

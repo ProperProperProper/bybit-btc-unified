@@ -21,9 +21,12 @@ pub fn vwap_by(bars: &[Bar], session_of: impl Fn(i64) -> i64) -> Vec<f64> {
             pv = 0.0;
             vol = 0.0;
         }
-        pv += b.hlc3() * b.volume;
-        vol += b.volume;
-        out.push(if vol > 0.0 { pv / vol } else { b.hlc3() });
+        let tp = b.hlc3();
+        if tp.is_finite() && b.volume.is_finite() && b.volume >= 0.0 {
+            pv += tp * b.volume;
+            vol += b.volume;
+        }
+        out.push(if vol > 0.0 { pv / vol } else { tp });
     }
     out
 }
@@ -47,9 +50,11 @@ pub fn vwap_bands(o: &Ohlcv, session_of: impl Fn(i64) -> i64, k: f64) -> Bands {
             (pv, pv2, vol, session) = (0.0, 0.0, 0.0, Some(s));
         }
         let v = o.volume[i];
-        pv += tp[i] * v;
-        pv2 += tp[i] * tp[i] * v;
-        vol += v;
+        if tp[i].is_finite() && v.is_finite() && v >= 0.0 {
+            pv += tp[i] * v;
+            pv2 += tp[i] * tp[i] * v;
+            vol += v;
+        }
         if vol > 0.0 {
             let m = pv / vol;
             middle[i] = m;
@@ -72,7 +77,10 @@ fn cumulative(len: usize, mut f: impl FnMut(usize) -> f64) -> Vec<f64> {
     let mut acc = 0.0;
     (0..len)
         .map(|i| {
-            acc += f(i);
+            let delta = f(i);
+            if delta.is_finite() {
+                acc += delta;
+            }
             acc
         })
         .collect()

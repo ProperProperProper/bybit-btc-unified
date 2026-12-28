@@ -725,6 +725,7 @@ pub fn normalize_strategy_interval(interval: usize) -> usize {
 pub fn is_promotion_eligible(res: &BacktestResult) -> bool {
     let (_, _, campaign_profit_factor) = res.campaign_metrics();
     !res.contains_liquidation()
+        && res.total_return_pct.is_finite()
         && res.total_return_pct > 0.0
         && !res.trades.is_empty()
         && campaign_profit_factor >= 1.0
