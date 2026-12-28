@@ -241,6 +241,7 @@ fn timeframe_from_interval_minutes(interval_minutes: usize) -> tr_core::Timefram
 
 fn score_combined_report(
     report: &StagedResearchReport,
+    candles: &[tr_core::Bar],
 ) -> Option<(f64, f64, f64, f64, f64, usize)> {
     let cls = report.combined_long_short.as_ref()?;
     let res = &cls.result;
@@ -262,10 +263,50 @@ fn score_combined_report(
     if !risk_adjusted.is_finite() {
         return None;
     }
+    // Regime-coverage multiplier from causal JEPA tags over the scored window.
+    // Rewards strategies that trade and profit across as many observed JEPA
+    // regimes as possible rather than single-regime flukes.
+    let regime_mult = if !candles.is_empty() && !res.trades.is_empty() {
+        let tags = tr_engine::jepa_analyzer::tag_candles_jepa(candles);
+        let warmup = report.config.warmup_start.min(tags.len());
+        let mut observed = std::collections::HashSet::new();
+        let mut ts_to_regime = std::collections::HashMap::with_capacity(tags.len());
+        for (idx, tag) in tags.iter().enumerate() {
+            ts_to_regime.insert(tag.ts, tag.regime);
+            if idx >= warmup {
+                observed.insert(tag.regime);
+            }
+        }
+        let observed_count = observed.len();
+        if observed_count > 0 {
+            let mut pnl_by_regime: std::collections::HashMap<
+                tr_engine::jepa_analyzer::JepaRegime,
+                f64,
+            > = std::collections::HashMap::new();
+            for trade in &res.trades {
+                if let Ok(et) = trade.entry_time.parse::<i64>()
+                    && let Some(&reg) = ts_to_regime.get(&et)
+                {
+                    *pnl_by_regime.entry(reg).or_insert(0.0) += trade.net_pnl;
+                }
+            }
+            let traded_ratio = (pnl_by_regime.len() as f64 / observed_count as f64).clamp(0.0, 1.0);
+            let prof_ratio = (pnl_by_regime.values().filter(|&&p| p > 0.0).count() as f64
+                / observed_count as f64)
+                .clamp(0.0, 1.0);
+            0.35 + 0.65 * traded_ratio + 0.50 * prof_ratio
+        } else {
+            1.0
+        }
+    } else {
+        1.0
+    };
+
     // Institutional composite score:
     //   Log-Calmar (Kelly log-wealth growth / max(DD, 5%))
     //   * Wilson lower-bound win rate (z = 1.0, penalizes tiny-sample 100% flukes)
     //   * Bayesian sample-size shrinkage n / (n + 10)
+    //   * JEPA regime coverage multiplier
     let n = trade_count as f64;
     let p = (win_rate / 100.0).clamp(0.0, 1.0);
     let z = 1.0_f64;
@@ -278,7 +319,7 @@ fn score_combined_report(
     let ret_frac = total_return_pct / 100.0;
     let composite = if ret_frac > 0.0 {
         let log_calmar = (1.0 + ret_frac).ln() / dd_frac;
-        log_calmar * wilson_wr * bayesian_conf
+        log_calmar * wilson_wr * bayesian_conf * regime_mult
     } else {
         risk_adjusted
     };
@@ -306,7 +347,7 @@ fn select_best_timeframe_winner(
         (f64, f64, f64, f64, f64, usize),
     )> = Vec::new();
     for (interval_minutes, candles, report) in candidates {
-        if let Some(metrics) = score_combined_report(&report) {
+        if let Some(metrics) = score_combined_report(&report, &candles) {
             scored.push((interval_minutes, candles, report, metrics));
         }
     }
@@ -1459,5 +1500,98 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(wr_winner.window.interval_minutes, 15);
+    }
+
+    #[test]
+    fn select_best_timeframe_winner_prefers_multi_regime_coverage_over_low_dd_fluke() {
+        // Build synthetic candles that naturally produce multiple JEPA regimes.
+        let mut candles = Vec::new();
+        let mut price = 50_000.0_f64;
+        for i in 0..320usize {
+            let delta = if i < 100 {
+                120.0
+            } else if i < 180 {
+                -130.0
+            } else if i < 250 {
+                if i % 2 == 0 { 40.0 } else { -40.0 }
+            } else if i % 2 == 0 {
+                350.0
+            } else {
+                -320.0
+            };
+            let open = price;
+            let close = (price + delta).max(1000.0);
+            let high = open.max(close) + delta.abs() * 0.3 + 25.0;
+            let low = (open.min(close) - delta.abs() * 0.3 - 25.0).max(500.0);
+            candles.push(tr_core::Bar {
+                ts: 1_700_000_000 + (i as i64) * 1800,
+                open,
+                high,
+                low,
+                close,
+                volume: 100.0 + (i % 10) as f64 * 15.0,
+            });
+            price = close;
+        }
+        let tags = tr_engine::jepa_analyzer::tag_candles_jepa(&candles);
+        let mut by_regime: std::collections::HashMap<tr_engine::jepa_analyzer::JepaRegime, Vec<i64>> =
+            std::collections::HashMap::new();
+        for tag in tags.iter().skip(20) {
+            by_regime.entry(tag.regime).or_default().push(tag.ts);
+        }
+        assert!(by_regime.len() >= 2, "synthetic candles should span multiple JEPA regimes");
+
+        let make_trade = |ts: i64, pnl: f64| tr_engine::Trade {
+            entry_time: ts.to_string(),
+            exit_time: (ts + 1800).to_string(),
+            entry_price: 50_000.0,
+            exit_price: 50_500.0,
+            qty: 0.01,
+            gross_pnl: pnl,
+            costs: 0.0,
+            net_pnl: pnl,
+            return_pct: 1.0,
+            reason: "tp".to_string(),
+            strategy_snapshot: None,
+        };
+
+        // Broad multi-regime 15m strategy (20 trades across all observed regimes, 4.2% DD)
+        let mut multi_trades = Vec::new();
+        let all_regimes: Vec<_> = by_regime.values().collect();
+        for idx in 0..20 {
+            let ts_list = all_regimes[idx % all_regimes.len()];
+            let ts = ts_list[idx % ts_list.len()];
+            multi_trades.push(make_trade(ts, 1.0));
+        }
+        let mut r15 = make_mock_report(15, 70.0, 10.0, 4.2);
+        r15.config.warmup_start = 20;
+        if let Some(cls) = r15.combined_long_short.as_mut() {
+            cls.result.total_trades = multi_trades.len();
+            cls.result.trades = multi_trades;
+        }
+
+        // Single-regime 30m low-DD fluke (3 trades in one regime, 0.2% DD)
+        let single_ts = all_regimes[0];
+        let fluke_trades = vec![
+            make_trade(single_ts[0], 3.0),
+            make_trade(single_ts[1 % single_ts.len()], 3.0),
+            make_trade(single_ts[2 % single_ts.len()], 3.0),
+        ];
+        let mut r30 = make_mock_report(30, 100.0, 10.0, 0.2);
+        r30.config.warmup_start = 20;
+        if let Some(cls) = r30.combined_long_short.as_mut() {
+            cls.result.total_trades = fluke_trades.len();
+            cls.result.trades = fluke_trades;
+        }
+
+        let (_, winner, _) = select_best_timeframe_winner(vec![
+            (15, candles.clone(), r15),
+            (30, candles, r30),
+        ])
+        .unwrap();
+        assert_eq!(
+            winner.window.interval_minutes, 15,
+            "multi-regime 20-trade strategy within 4.99% DD must beat 3-trade single-regime 0.2% DD fluke"
+        );
     }
 }

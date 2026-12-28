@@ -479,7 +479,18 @@ fn risk_adjusted_score(result: &BacktestResult) -> f64 {
     if !result.total_return_pct.is_finite() || !result.max_drawdown.is_finite() {
         return f64::NEG_INFINITY;
     }
-    result.total_return_pct / result.max_drawdown.max(1.0)
+    // Hard promotion gate already enforces max_drawdown < 4.99% and zero liquidations.
+    // Floor the DD divisor at 5.0 so low-DD tiny-sample flukes cannot get an artificial
+    // multiplier over higher-profit strategies within the safe DD budget.
+    let dd_denom = result.max_drawdown.max(5.0);
+    let base = result.total_return_pct / dd_denom;
+    let n = result.total_trades.max(result.trades.len()) as f64;
+    if base > 0.0 {
+        let sample_conf = n / (n + 8.0);
+        base * sample_conf
+    } else {
+        base
+    }
 }
 
 fn optimize_combined_long_short(
@@ -721,18 +732,27 @@ fn optimize_combined_long_short(
         let max_gap_hours = (max_gap_secs as f64) / 3600.0;
         (12.0 / max_gap_hours.max(12.0)).powf(0.75)
     };
-    let count_profitable_regimes = |res: &BacktestResult| -> usize {
+    let observed_jepa_regimes = {
+        let start = config.warmup_start.min(jepa_tags.len());
+        let mut obs = std::collections::HashSet::new();
+        for tag in &jepa_tags[start..] {
+            obs.insert(tag.regime);
+        }
+        obs.len().max(1)
+    };
+    let regime_coverage_stats = |res: &BacktestResult| -> (usize, usize) {
         let mut pnl_by_regime: std::collections::HashMap<crate::jepa_analyzer::JepaRegime, f64> =
             std::collections::HashMap::new();
         for tr in &res.trades {
             if let Ok(et) = tr.entry_time.parse::<i64>()
                 && let Some(&reg) = ts_to_regime.get(&et)
-                && reg != crate::jepa_analyzer::JepaRegime::HighVolChop
             {
                 *pnl_by_regime.entry(reg).or_insert(0.0) += tr.net_pnl;
             }
         }
-        pnl_by_regime.values().filter(|&&pnl| pnl > 0.0).count()
+        let traded = pnl_by_regime.len();
+        let profitable = pnl_by_regime.values().filter(|&&pnl| pnl > 0.0).count();
+        (traded, profitable)
     };
 
     let mut best: Option<(
@@ -768,9 +788,13 @@ fn optimize_combined_long_short(
                 let eligible = crate::model::is_promotion_eligible(&result)
                     && result.trades.len() >= crate::model::MIN_BACKTEST_TRADES;
                 let has_both_legs = combined_result_has_both_legs(&result);
-                let profitable_regimes = count_profitable_regimes(&result);
+                let (traded_regimes, profitable_regimes) = regime_coverage_stats(&result);
+                let regime_cov_ratio =
+                    (traded_regimes as f64 / observed_jepa_regimes as f64).clamp(0.0, 1.0);
+                let prof_regime_ratio =
+                    (profitable_regimes as f64 / observed_jepa_regimes as f64).clamp(0.0, 1.0);
                 let coverage_multiplier =
-                    1.0 + 0.15 * profitable_regimes.saturating_sub(1) as f64;
+                    0.35 + 0.65 * regime_cov_ratio + 0.50 * prof_regime_ratio;
                 let trade_activity_mult =
                     ((result.trades.len().min(30) as f64) / 7.0).sqrt().clamp(0.75, 1.85);
                 // Blind Out-of-Sample (OOS) walk-forward check on the most recent 30% of scored bars
@@ -2248,15 +2272,8 @@ fn rank_with_regimes_and_affinity(
     qualifies(right)
         .cmp(&qualifies(left))
         .then_with(|| {
-            // Profit improvement is the primary research objective once hard
-            // safety is satisfied. Evidence breadth remains a soft tie-break
-            // so sparse markets are not rejected merely for low opportunity.
-            right
-                .result
-                .total_return_pct
-                .total_cmp(&left.result.total_return_pct)
-        })
-        .then_with(|| {
+            // Prioritize strategies that combine strong profit with broad JEPA
+            // regime coverage and real trade sample size (not tiny-sample flukes).
             let right_score =
                 research_score_with_regimes(&right.result, bar_regimes, observed_regimes_count)
                     + boost(right);
@@ -2264,6 +2281,12 @@ fn rank_with_regimes_and_affinity(
                 research_score_with_regimes(&left.result, bar_regimes, observed_regimes_count)
                     + boost(left);
             right_score.total_cmp(&left_score)
+        })
+        .then_with(|| {
+            right
+                .result
+                .total_return_pct
+                .total_cmp(&left.result.total_return_pct)
         })
         .then_with(|| {
             right
@@ -2376,15 +2399,19 @@ fn research_score_with_regimes(
     }
     let campaigns = result.entry_campaign_count() as f64;
     let confidence = (campaigns / 20.0).clamp(0.0, 1.0).sqrt();
-    let weak_evidence_penalty = ((20.0 - campaigns).max(0.0) / 20.0) * 2.0;
-    let drawdown_penalty = result.max_drawdown.max(0.0) * 1.25;
+    let weak_evidence_penalty = ((20.0 - campaigns).max(0.0) / 20.0) * 3.0;
+    // Penalize drawdown heavily only above the hard promotion gate; within the
+    // safe < 4.99% budget keep the penalty mild so low-DD flukes do not beat
+    // high-profit multi-regime strategies.
+    let excess_dd = (result.max_drawdown - crate::model::MAX_FULL_WINDOW_DRAWDOWN_PCT).max(0.0);
+    let drawdown_penalty = excess_dd * 1.5 + result.max_drawdown.max(0.0) * 0.25;
     let profit_factor_quality = if result.profit_factor.is_finite() {
         (result.profit_factor.clamp(0.0, 5.0) - 1.0).max(0.0) * 1.5
     } else {
         0.0
     };
     let calmar_bonus = if result.total_return_pct > 0.0 {
-        (result.total_return_pct / result.max_drawdown.max(1.0)).min(10.0) * 0.5
+        (result.total_return_pct / result.max_drawdown.max(5.0)).min(10.0) * 0.5
     } else {
         0.0
     };
@@ -2398,8 +2425,14 @@ fn research_score_with_regimes(
     } else {
         win_rate_frac * 2.0 * confidence
     };
-    let dispersion_bonus =
-        regime_dispersion_score(&result.trades, bar_regimes, observed_regimes_count) * 1.5;
+    let dispersion =
+        regime_dispersion_score(&result.trades, bar_regimes, observed_regimes_count);
+    let regime_mult = if observed_regimes_count > 0 {
+        0.45 + 0.55 * dispersion
+    } else {
+        1.0
+    };
+    let dispersion_bonus = dispersion * 4.0;
     // Soft goal (not a hard gate): reward crossing >= 50% return while still
     // allowing < 50% candidates to promote when they are the best available.
     let profit_target_bonus = if result.total_return_pct >= 50.0 {
@@ -2407,9 +2440,12 @@ fn research_score_with_regimes(
     } else {
         0.0
     };
-    result.total_return_pct * confidence
-        + win_rate_bonus
-        + profit_target_bonus
+    let profit_component = if result.total_return_pct > 0.0 {
+        (result.total_return_pct * confidence + win_rate_bonus + profit_target_bonus) * regime_mult
+    } else {
+        result.total_return_pct * confidence + win_rate_bonus
+    };
+    profit_component
         + calmar_bonus
         + profit_factor_quality
         - drawdown_penalty
@@ -4036,6 +4072,119 @@ mod tests {
                 .iter()
                 .any(|candidate| candidate.params == winner),
             "Stage 2 must include previous_winner"
+        );
+    }
+
+    #[test]
+    fn risk_adjusted_score_prefers_real_sample_profit_over_low_dd_fluke() {
+        let mut solid = BacktestResult {
+            symbol: "BTCUSDT".to_string(),
+            interval: 30,
+            params: crate::model::StrategyParams::default(),
+            trades: Vec::new(),
+            total_return_pct: 10.0,
+            win_rate: 60.0,
+            profit_factor: 1.8,
+            max_drawdown: 4.5,
+            total_trades: 20,
+            sharpe: 1.5,
+            ending_equity: 110.0,
+            funding_pnl: 0.0,
+            opportunity_count: 20,
+        };
+        let mut fluke = solid.clone();
+        fluke.total_return_pct = 5.0;
+        fluke.max_drawdown = 0.2;
+        fluke.total_trades = 1;
+
+        assert!(
+            risk_adjusted_score(&solid) > risk_adjusted_score(&fluke),
+            "20-trade 4.5% DD strategy must beat 1-trade 0.2% DD fluke"
+        );
+
+        // Even with equal return, 20 trades at 4.5% DD beats 2 trades at 0.1% DD
+        solid.total_return_pct = 8.0;
+        fluke.total_return_pct = 8.0;
+        fluke.max_drawdown = 0.1;
+        fluke.total_trades = 2;
+        assert!(
+            risk_adjusted_score(&solid) > risk_adjusted_score(&fluke),
+            "equal-return 20-trade strategy must beat 2-trade 0.1% DD fluke"
+        );
+    }
+
+    #[test]
+    fn ranking_prefers_multi_regime_profit_over_low_dd_single_regime_fluke() {
+        let make_trade = |ts: i64, pnl: f64| crate::model::Trade {
+            entry_time: ts.to_string(),
+            exit_time: (ts + 10).to_string(),
+            entry_price: 50000.0 + ts as f64,
+            exit_price: 50500.0 + ts as f64,
+            qty: 1.0,
+            gross_pnl: pnl,
+            costs: 0.0,
+            net_pnl: pnl,
+            return_pct: 1.0,
+            reason: "tp".to_string(),
+            strategy_snapshot: None,
+        };
+
+        let mut bar_regimes = HashMap::new();
+        for i in 0..5 {
+            bar_regimes.insert(10 + i * 10, MarketRegime::Trend);
+            bar_regimes.insert(110 + i * 10, MarketRegime::Volatile);
+            bar_regimes.insert(210 + i * 10, MarketRegime::Range);
+            bar_regimes.insert(310 + i * 10, MarketRegime::Chop);
+        }
+
+        let mut multi_regime_trades = Vec::new();
+        for i in 0..5 {
+            multi_regime_trades.push(make_trade(10 + i * 10, 1.0));
+            multi_regime_trades.push(make_trade(110 + i * 10, 1.0));
+            multi_regime_trades.push(make_trade(210 + i * 10, 1.0));
+            multi_regime_trades.push(make_trade(310 + i * 10, 1.0));
+        }
+
+        let multi_regime = StagedCandidateReport {
+            candidate_id: "multi_regime_20t".to_string(),
+            generation_seed: 1,
+            strategy_spec_hash: "a".to_string(),
+            parent_candidate_ids: Vec::new(),
+            params: crate::alternative_grid::AlternativeGridParams::default(),
+            result: BacktestResult {
+                symbol: "BTCUSDT".to_string(),
+                interval: 30,
+                params: crate::model::StrategyParams::default(),
+                trades: multi_regime_trades,
+                total_return_pct: 12.0,
+                win_rate: 65.0,
+                profit_factor: 2.0,
+                max_drawdown: 4.2,
+                total_trades: 20,
+                sharpe: 1.5,
+                ending_equity: 112.0,
+                funding_pnl: 0.0,
+                opportunity_count: 20,
+            },
+            robustness_result: None,
+            selected_as_finalist: false,
+            jepa_risk_score: None,
+            jepa_risk_directive: None,
+            family: CandidateFamily::Custom,
+        };
+
+        let mut fluke = multi_regime.clone();
+        fluke.candidate_id = "single_regime_fluke".to_string();
+        fluke.result.trades = vec![make_trade(10, 5.0), make_trade(20, 5.0), make_trade(30, 5.0)];
+        fluke.result.total_trades = 3;
+        fluke.result.total_return_pct = 15.0;
+        fluke.result.max_drawdown = 0.2;
+        fluke.result.win_rate = 100.0;
+
+        assert_eq!(
+            rank_with_regimes(&multi_regime, &fluke, &bar_regimes, 4),
+            std::cmp::Ordering::Less,
+            "multi-regime 20-trade strategy within 4.99% DD must outrank 3-trade single-regime 0.2% DD fluke"
         );
     }
 }

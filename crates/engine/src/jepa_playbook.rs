@@ -442,6 +442,14 @@ fn build_playbook_from_tags(
                 short_params: short_params.clone(),
             };
 
+            let effective_pnl = |s: &RegimeStrategySpecialist| -> f64 {
+                if s.net_pnl > 0.0 {
+                    let n = s.trade_count as f64;
+                    s.net_pnl * (n / (n + 4.0))
+                } else {
+                    s.net_pnl
+                }
+            };
             let replace = match best_by_regime.get(&regime) {
                 None => true,
                 Some((cur, _)) => {
@@ -452,8 +460,9 @@ fn build_playbook_from_tags(
                     if spec_tradable != cur_tradable {
                         spec_tradable
                     } else {
-                        spec.net_pnl
-                            .total_cmp(&cur.net_pnl)
+                        effective_pnl(&spec)
+                            .total_cmp(&effective_pnl(cur))
+                            .then_with(|| spec.net_pnl.total_cmp(&cur.net_pnl))
                             .then_with(|| spec.win_rate.total_cmp(&cur.win_rate))
                             .then_with(|| spec.profit_factor.total_cmp(&cur.profit_factor))
                             .is_gt()
