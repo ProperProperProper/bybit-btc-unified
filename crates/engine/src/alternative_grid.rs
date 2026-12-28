@@ -3043,13 +3043,52 @@ pub fn evaluate_direct_math_signal(
 
     // Evaluate entry stack directly via closed-form causal math on bar `i`
     // using each entry's own indicator periods (None forces per-entry computation).
+    let closes: Vec<f64> = candles.iter().map(|b| b.close).collect();
+    let eval_entry = |dir: TradeDirection, entry: AlternativeEntry| -> bool {
+        let (fast_vec, slow_vec) = match entry {
+            AlternativeEntry::EmaCross {
+                fast_period,
+                slow_period,
+            }
+            | AlternativeEntry::CustomExpression {
+                fast_period,
+                slow_period,
+                ..
+            } => (
+                Some(tr_core::indicators::ema(&closes, fast_period)),
+                Some(tr_core::indicators::ema(&closes, slow_period)),
+            ),
+            AlternativeEntry::EmaSlope { ema_period, .. } => (
+                Some(tr_core::indicators::ema(&closes, ema_period)),
+                None,
+            ),
+            _ => (None, None),
+        };
+        let atr_vec = match entry {
+            AlternativeEntry::VolatilityExpansion { atr_period, .. }
+            | AlternativeEntry::CustomExpression { atr_period, .. } => {
+                Some(atrs_for(candles, atr_period))
+            }
+            _ => None,
+        };
+        entry_signal_for_direction(
+            dir,
+            entry,
+            i,
+            candles,
+            fast_vec.as_deref(),
+            slow_vec.as_deref(),
+            atr_vec.as_deref(),
+        )
+    };
+
     match params.direction {
         TradeDirection::Long => {
             let fired = params
                 .entries
                 .iter()
                 .copied()
-                .any(|entry| entry_signal(entry, i, candles, None, None, None));
+                .any(|entry| eval_entry(TradeDirection::Long, entry));
             (fired, false, false)
         }
         TradeDirection::Short => {
@@ -3057,7 +3096,7 @@ pub fn evaluate_direct_math_signal(
                 .entries
                 .iter()
                 .copied()
-                .any(|entry| entry_signal_short(entry, i, candles, None, None, None));
+                .any(|entry| eval_entry(TradeDirection::Short, entry));
             (false, fired, false)
         }
         #[allow(unreachable_patterns)]
@@ -3066,12 +3105,12 @@ pub fn evaluate_direct_math_signal(
                 .entries
                 .iter()
                 .copied()
-                .any(|entry| entry_signal(entry, i, candles, None, None, None));
+                .any(|entry| eval_entry(TradeDirection::Long, entry));
             let short_fired = params
                 .entries
                 .iter()
                 .copied()
-                .any(|entry| entry_signal_short(entry, i, candles, None, None, None));
+                .any(|entry| eval_entry(TradeDirection::Short, entry));
             (long_fired, short_fired, false)
         }
     }

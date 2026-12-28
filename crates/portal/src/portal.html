@@ -1172,7 +1172,7 @@ function renderCandleChart(prefix, payload) {
     let started = false;
     for (let i = 0; i < candles.length; i++) {
       const v = candles[i][key];
-      if (!isFinite(v)) continue;
+      if (!Number.isFinite(v)) continue;
       const x = xOf(i), y = yOf(v);
       if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
     }
@@ -1872,7 +1872,7 @@ async function loadLive() {
     for (const o of recent) {
       const dt = fmtTs(o.ts);
       html += `<tr>
-        <td>${dt}</td>
+        <td>${escapeHtml(dt)}</td>
         <td>${escapeHtml(o.side || '--')}${o.reduce_only ? ' (RO)' : ''}</td>
         <td class="num">${fmtNum(o.qty, 4)}</td>
         <td><span class="badge ${o.dry_run ? 'info' : 'warn'}">${o.dry_run ? 'DRY' : 'LIVE'}</span></td>
