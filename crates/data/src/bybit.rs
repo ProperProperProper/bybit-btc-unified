@@ -2146,7 +2146,9 @@ fn persist_ws_event(cache: &mut BarCache, event: &BybitWsEvent) -> Result<()> {
                 cache
                     .store_bybit_btc_for_tf(*tf, &[*bar])
                     .and_then(|_| serde_json::to_string(bar).map_err(Into::into))
-                    .and_then(|payload| cache.store_market_event("kline", bar.ts, &payload))
+                    .and_then(|payload| {
+                        cache.store_market_event(&format!("kline:{tf:?}"), bar.ts, &payload)
+                    })
             } else {
                 Ok(())
             }
