@@ -1150,4 +1150,47 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn build_playbook_prefers_sample_size_over_tiny_fluke_in_same_regime() {
+        let interval_min = 15usize;
+        let bar_sec = (interval_min as i64) * 60;
+        let t0 = 1_700_000_000i64;
+        let tags: Vec<_> = (0..20)
+            .map(|k| make_tag(t0 + (k as i64) * bar_sec, JepaRegime::TrendingUp))
+            .collect();
+
+        // Candidate A: 2-trade fluke with $100 net PnL -> effective = 100 * (2/6) = 33.33
+        let fluke_trades = vec![
+            make_trade(t0, 50.0),
+            make_trade(t0 + 2 * bar_sec, 50.0),
+        ];
+        // Candidate B: 10-trade specialist with $90 net PnL -> effective = 90 * (10/14) = 64.29
+        let solid_trades: Vec<Trade> = (0..10)
+            .map(|k| make_trade(t0 + (k as i64) * bar_sec, 9.0))
+            .collect();
+
+        let report = make_report_with_trades(fluke_trades);
+        let extra = vec![(
+            "solid_10_trades".to_string(),
+            AlternativeGridParams::default(),
+            AlternativeGridParams::default(),
+            solid_trades,
+        )];
+
+        let playbook = build_playbook_from_tags(&tags, None, interval_min, &report, &extra);
+        let entry = playbook
+            .regimes
+            .iter()
+            .find(|r| r.regime == JepaRegime::TrendingUp.label())
+            .expect("TrendingUp entry must be present");
+        let winner = entry
+            .specialist
+            .as_ref()
+            .expect("TrendingUp specialist must be present");
+        assert_eq!(
+            winner.candidate_id, "solid_10_trades",
+            "10-trade specialist must beat 2-trade fluke via Bayesian sample-size shrinkage"
+        );
+    }
 }

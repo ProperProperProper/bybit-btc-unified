@@ -869,6 +869,8 @@ fn optimize_combined_long_short(
         long_allocation,
         short_allocation,
         initial_result,
+        &ts_to_regime,
+        observed_jepa_regimes,
     );
     if !crate::model::is_promotion_eligible(&result)
         || result.trades.len() < crate::model::MIN_BACKTEST_TRADES
@@ -901,7 +903,36 @@ fn combined_result_has_both_legs(result: &BacktestResult) -> bool {
     long_trades >= 1 && short_trades >= 1
 }
 
-fn is_better_combined_result(cand: &BacktestResult, current: &BacktestResult) -> bool {
+fn jepa_regime_coverage_multiplier(
+    result: &BacktestResult,
+    ts_to_regime: &HashMap<i64, crate::jepa_analyzer::JepaRegime>,
+    observed_jepa_regimes: usize,
+) -> f64 {
+    if observed_jepa_regimes == 0 || ts_to_regime.is_empty() {
+        return 1.0;
+    }
+    let mut pnl_by_regime: HashMap<crate::jepa_analyzer::JepaRegime, f64> = HashMap::new();
+    for tr in &result.trades {
+        if let Ok(et) = tr.entry_time.parse::<i64>()
+            && let Some(&reg) = ts_to_regime.get(&et)
+        {
+            *pnl_by_regime.entry(reg).or_insert(0.0) += tr.net_pnl;
+        }
+    }
+    let regime_cov_ratio =
+        (pnl_by_regime.len() as f64 / observed_jepa_regimes as f64).clamp(0.0, 1.0);
+    let prof_regime_ratio = (pnl_by_regime.values().filter(|&&p| p > 0.0).count() as f64
+        / observed_jepa_regimes as f64)
+        .clamp(0.0, 1.0);
+    0.35 + 0.65 * regime_cov_ratio + 0.50 * prof_regime_ratio
+}
+
+fn is_better_combined_result(
+    cand: &BacktestResult,
+    current: &BacktestResult,
+    ts_to_regime: &HashMap<i64, crate::jepa_analyzer::JepaRegime>,
+    observed_jepa_regimes: usize,
+) -> bool {
     let cand_eligible = crate::model::is_promotion_eligible(cand)
         && cand.trades.len() >= crate::model::MIN_BACKTEST_TRADES;
     if !cand_eligible || !cand.total_return_pct.is_finite() {
@@ -917,8 +948,16 @@ fn is_better_combined_result(cand: &BacktestResult, current: &BacktestResult) ->
     if cand_both_legs != curr_both_legs {
         return cand_both_legs;
     }
-    let cand_score = risk_adjusted_score(cand);
-    let curr_score = risk_adjusted_score(current);
+    let score_with_regimes = |res: &BacktestResult| -> f64 {
+        let base = risk_adjusted_score(res);
+        if base > 0.0 {
+            base * jepa_regime_coverage_multiplier(res, ts_to_regime, observed_jepa_regimes)
+        } else {
+            base
+        }
+    };
+    let cand_score = score_with_regimes(cand);
+    let curr_score = score_with_regimes(current);
     cand_score > curr_score
         || ((cand_score - curr_score).abs() <= 1e-12
             && cand.total_return_pct > current.total_return_pct)
@@ -1020,6 +1059,8 @@ fn fine_tune_combined_winner(
     long_allocation: f64,
     short_allocation: f64,
     mut best_result: BacktestResult,
+    ts_to_regime: &HashMap<i64, crate::jepa_analyzer::JepaRegime>,
+    observed_jepa_regimes: usize,
 ) -> (AlternativeGridParams, AlternativeGridParams, BacktestResult) {
     for _pass in 0..2 {
         let mut improved = false;
@@ -1043,7 +1084,12 @@ fn fine_tune_combined_winner(
                 config.warmup_start,
                 window.len(),
                 None,
-            ) && is_better_combined_result(&cand_res, &best_result)
+            ) && is_better_combined_result(
+                &cand_res,
+                &best_result,
+                ts_to_regime,
+                observed_jepa_regimes,
+            )
             {
                 best_long = cand_long;
                 best_result = cand_res;
@@ -1070,7 +1116,12 @@ fn fine_tune_combined_winner(
                 config.warmup_start,
                 window.len(),
                 None,
-            ) && is_better_combined_result(&cand_res, &best_result)
+            ) && is_better_combined_result(
+                &cand_res,
+                &best_result,
+                ts_to_regime,
+                observed_jepa_regimes,
+            )
             {
                 best_short = cand_short;
                 best_result = cand_res;
@@ -4185,6 +4236,77 @@ mod tests {
             rank_with_regimes(&multi_regime, &fluke, &bar_regimes, 4),
             std::cmp::Ordering::Less,
             "multi-regime 20-trade strategy within 4.99% DD must outrank 3-trade single-regime 0.2% DD fluke"
+        );
+    }
+
+    #[test]
+    fn is_better_combined_result_preserves_multi_regime_coverage_over_single_regime_bump() {
+        let make_leg_trade = |ts: i64, pnl: f64, dir: crate::model::TradeDirection| crate::model::Trade {
+            entry_time: ts.to_string(),
+            exit_time: (ts + 10).to_string(),
+            entry_price: 50_000.0,
+            exit_price: 50_500.0,
+            qty: 1.0,
+            gross_pnl: pnl,
+            costs: 0.0,
+            net_pnl: pnl,
+            return_pct: 1.0,
+            reason: "tp".to_string(),
+            strategy_snapshot: Some(crate::model::TradeStrategySnapshot {
+                symbol: "BTCUSDT".to_string(),
+                interval: 30,
+                params: crate::model::StrategyParams {
+                    direction: dir,
+                    ..crate::model::StrategyParams::default()
+                },
+                target_cap_pct: 5.0,
+                stop_cap_pct: 2.0,
+                signal_time: Some(ts),
+            }),
+        };
+
+        let mut ts_to_regime = HashMap::new();
+        ts_to_regime.insert(10, crate::jepa_analyzer::JepaRegime::TrendingUp);
+        ts_to_regime.insert(20, crate::jepa_analyzer::JepaRegime::TrendingDown);
+        ts_to_regime.insert(30, crate::jepa_analyzer::JepaRegime::MeanReverting);
+        ts_to_regime.insert(40, crate::jepa_analyzer::JepaRegime::HighVolChop);
+
+        let multi_regime_current = BacktestResult {
+            symbol: "BTCUSDT".to_string(),
+            interval: 30,
+            params: crate::model::StrategyParams::default(),
+            trades: vec![
+                make_leg_trade(10, 2.0, crate::model::TradeDirection::Long),
+                make_leg_trade(20, 2.0, crate::model::TradeDirection::Short),
+                make_leg_trade(30, 2.0, crate::model::TradeDirection::Long),
+                make_leg_trade(40, 2.0, crate::model::TradeDirection::Short),
+            ],
+            total_return_pct: 10.0,
+            win_rate: 75.0,
+            profit_factor: 2.0,
+            max_drawdown: 3.5,
+            total_trades: 4,
+            sharpe: 1.5,
+            ending_equity: 110.0,
+            funding_pnl: 0.0,
+            opportunity_count: 4,
+        };
+
+        let single_regime_cand = BacktestResult {
+            trades: vec![
+                make_leg_trade(10, 3.0, crate::model::TradeDirection::Long),
+                make_leg_trade(10, 3.0, crate::model::TradeDirection::Short),
+                make_leg_trade(10, 3.0, crate::model::TradeDirection::Long),
+                make_leg_trade(10, 3.0, crate::model::TradeDirection::Short),
+            ],
+            total_return_pct: 12.0,
+            max_drawdown: 1.0,
+            ..multi_regime_current.clone()
+        };
+
+        assert!(
+            !is_better_combined_result(&single_regime_cand, &multi_regime_current, &ts_to_regime, 4),
+            "fine-tuning must not replace a 4-regime combined winner with a 1-regime mutation"
         );
     }
 }
