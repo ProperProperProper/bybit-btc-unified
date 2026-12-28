@@ -491,11 +491,9 @@ async fn spawn_web_gui(runner: PaperTradingRunner, config_root: PathBuf, port: u
                     }
                 } else if req.starts_with("GET /api/library") {
                     let candidate = config_root.join("bars.sqlite3");
-                    let db_path = if candidate.exists() {
-                        candidate
-                    } else {
-                        tr_data::runtime_dir().join("bars.sqlite3")
-                    };
+                    let shared = tr_data::runtime_dir().join("bars.sqlite3");
+                    let db_path =
+                        tr_engine::strategy_library::resolve_strategy_library_db(&candidate, &shared);
                     let (status, body) =
                         match tr_engine::strategy_library::list_strategies(&db_path, None, 100) {
                             Ok(entries) => (

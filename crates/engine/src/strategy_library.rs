@@ -400,6 +400,20 @@ pub fn strategy_library_count(db_path: &Path) -> usize {
     .unwrap_or(0)
 }
 
+/// Resolves which `bars.sqlite3` database to read `strategy_library` from.
+///
+/// Prefers `local_db` only when it exists AND actually contains at least one
+/// `strategy_library` row; otherwise falls back to `shared_db` so an empty
+/// local DB (e.g. `live_bot/bars.sqlite3` with 0 strategies) never shadows the
+/// populated shared strategy library.
+pub fn resolve_strategy_library_db(local_db: &Path, shared_db: &Path) -> std::path::PathBuf {
+    if local_db.exists() && strategy_library_count(local_db) > 0 {
+        local_db.to_path_buf()
+    } else {
+        shared_db.to_path_buf()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,5 +593,29 @@ mod tests {
         assert_eq!(strategy_library_count(&db), 26);
 
         let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn test_resolve_strategy_library_db_avoids_empty_local_shadow() {
+        let local_db = temp_db_path("resolve_local");
+        let shared_db = temp_db_path("resolve_shared");
+        let _ = std::fs::remove_file(&local_db);
+        let _ = std::fs::remove_file(&shared_db);
+
+        // 1. Missing local_db falls back to shared_db
+        assert_eq!(resolve_strategy_library_db(&local_db, &shared_db), shared_db);
+
+        // 2. Existing but empty local_db (0 strategies) falls back to shared_db
+        init_strategy_library(&local_db).unwrap();
+        upsert_strategy(&shared_db, &sample_entry("s1", "combined", "All", 1.0)).unwrap();
+        assert_eq!(strategy_library_count(&local_db), 0);
+        assert_eq!(resolve_strategy_library_db(&local_db, &shared_db), shared_db);
+
+        // 3. Populated local_db is preferred over shared_db
+        upsert_strategy(&local_db, &sample_entry("l1", "combined", "All", 2.0)).unwrap();
+        assert_eq!(resolve_strategy_library_db(&local_db, &shared_db), local_db);
+
+        let _ = std::fs::remove_file(&local_db);
+        let _ = std::fs::remove_file(&shared_db);
     }
 }

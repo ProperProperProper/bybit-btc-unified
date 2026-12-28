@@ -1078,13 +1078,8 @@ impl PaperTradingBot {
             }
         }
         let local_db = runtime_dir(&self.config_root).join("bars.sqlite3");
-        let db_path = if local_db.exists()
-            && crate::strategy_library::strategy_library_count(&local_db) > 0
-        {
-            local_db
-        } else {
-            tr_data::runtime_dir().join("bars.sqlite3")
-        };
+        let shared_db = tr_data::runtime_dir().join("bars.sqlite3");
+        let db_path = crate::strategy_library::resolve_strategy_library_db(&local_db, &shared_db);
         let Ok(entries) = crate::strategy_library::list_strategies(&db_path, Some(&regime), 50)
         else {
             return;
