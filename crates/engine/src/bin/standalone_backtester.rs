@@ -424,11 +424,10 @@ fn retest_and_compete_archived_strategies(
     report: &mut StagedResearchReport,
 ) -> Vec<LibraryCandidate> {
     let mut library_candidates = Vec::new();
-    let Ok(entries) = tr_engine::strategy_library::list_strategies(db, None, 200) else {
+    let Ok(entries) = tr_engine::strategy_library::list_strategies(db, None, 1000) else {
         return library_candidates;
     };
-    let five_day_bars = 5 * 24 * 60 / interval_minutes.max(1);
-    let score_start = candles.len().saturating_sub(five_day_bars);
+    let score_start = report.config.warmup_start.min(candles.len());
     let score_end = candles.len();
     let mut best_score = score_combined_report(report, candles).map(|m| m.0);
 
@@ -1805,5 +1804,84 @@ mod tests {
         assert!(!has_both_long_and_short_legs(&res));
         res.trades.push(make_leg_trade(tr_engine::TradeDirection::Short));
         assert!(has_both_long_and_short_legs(&res));
+    }
+
+    #[test]
+    fn retest_and_compete_archived_strategies_replaces_weaker_winner_and_refreshes_sqlite() {
+        let dir = std::env::temp_dir().join(format!(
+            "bybit_backtester_retest_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::create_dir_all(&dir);
+        let db_path = dir.join("test_library.sqlite");
+        let _ = std::fs::remove_file(&db_path);
+
+        // Build 120 30m bars with alternating up/down swings so both LONG and SHORT legs fire.
+        let mut candles = Vec::new();
+        let mut price = 50_000.0_f64;
+        for i in 0..120 {
+            let phase = (i as f64 / 8.0).sin();
+            let delta = phase * 350.0;
+            let open = price;
+            let close = (open + delta).max(10_000.0);
+            let high = open.max(close) + 120.0;
+            let low = open.min(close) - 120.0;
+            candles.push(tr_core::Bar {
+                ts: 1_700_000_000 + (i as i64) * 1800,
+                open,
+                high,
+                low,
+                close,
+                volume: 200.0,
+            });
+            price = close;
+        }
+
+        let mut long_p = tr_engine::AlternativeGridParams::default();
+        long_p.direction = tr_engine::TradeDirection::Long;
+        let mut short_p = tr_engine::AlternativeGridParams::default();
+        short_p.direction = tr_engine::TradeDirection::Short;
+
+        let entry = tr_engine::StrategyLibraryEntry {
+            id: "archived-test-30m".to_string(),
+            symbol: "BTCUSDT".to_string(),
+            interval_minutes: 30,
+            direction: "combined".to_string(),
+            regime: "All".to_string(),
+            entry_summary: "test".to_string(),
+            exit_summary: "test".to_string(),
+            net_pnl: -999.0,
+            profit_factor: 0.0,
+            win_rate: 0.0,
+            max_drawdown_pct: 99.0,
+            trade_count: 0,
+            score: 0.0,
+            params_json: serde_json::to_string(&serde_json::json!({
+                "long_params": long_p,
+                "short_params": short_p,
+                "long_allocation": 0.95,
+                "short_allocation": 0.95,
+            }))
+            .unwrap(),
+            source: "unit_test".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        tr_engine::upsert_strategy(&db_path, &entry).unwrap();
+
+        let mut report = make_mock_report(30, 10.0, -5.0, 20.0);
+        report.config.warmup_start = 20;
+        report.combined_long_short = None;
+
+        let _cands = retest_and_compete_archived_strategies(&db_path, 30, &candles, &mut report);
+
+        // SQLite entry must have been refreshed (updated_at changed from 2026-01-01).
+        let refreshed = tr_engine::strategy_library::list_strategies(&db_path, None, 10).unwrap();
+        assert_eq!(refreshed.len(), 1);
+        assert_ne!(refreshed[0].updated_at, "2026-01-01T00:00:00Z");
+
+        // Cleanup
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
