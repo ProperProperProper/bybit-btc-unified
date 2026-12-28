@@ -4671,10 +4671,25 @@ impl PaperTradingBot {
                     }
                 }
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
-                let already_traded_bar = !can_act_on_completed_bar(
-                    self.last_traded_bar_time.get(&sym).copied(),
-                    bar_time,
-                );
+                let interval_sec = (self.active_interval.max(1) as i64) * 60;
+                let in_post_exit_cooldown = self
+                    .trade_history
+                    .last()
+                    .and_then(|t| {
+                        chrono::DateTime::parse_from_rfc3339(&t.exit_time)
+                            .map(|dt| dt.timestamp())
+                            .ok()
+                            .or_else(|| t.exit_time.parse::<i64>().ok())
+                    })
+                    .is_some_and(|exit_ts| {
+                        let exit_bar_open = (exit_ts / interval_sec) * interval_sec;
+                        bar_time > 0 && bar_time < exit_bar_open + interval_sec * 3
+                    });
+                let already_traded_bar = in_post_exit_cooldown
+                    || !can_act_on_completed_bar(
+                        self.last_traded_bar_time.get(&sym).copied(),
+                        bar_time,
+                    );
                 if !self.has_any_open_position()
                     && !already_traded_bar
                     && let Some(sig) = entry_signal

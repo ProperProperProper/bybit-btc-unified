@@ -1509,12 +1509,15 @@ fn run_replay_core(
     {
         return Err("funding events contain duplicate timestamps".into());
     }
+    const POST_EXIT_COOLDOWN_BARS: usize = 3;
     let mut funding_index = 0usize;
     let mut funding_pnl = 0.0;
     let mut opportunity_count = 0usize;
+    let mut last_full_exit_bar: Option<usize> = None;
     let fakeout_vetoes = crate::rust_jepa::evaluate_calibrated_fakeout_series(candles, interval);
 
     for i in 0..score_end {
+        let had_pos_before_pending = position.is_some();
         while funding_index < funding_events.len()
             && funding_events[funding_index].ts <= candles[i].ts
         {
@@ -2023,7 +2026,15 @@ fn run_replay_core(
                     });
                 }
             }
-        } else if pending.is_none() && i >= score_start && i + 1 < score_end {
+        } else if pending.is_none()
+            && i >= score_start
+            && i + 1 < score_end
+            && last_full_exit_bar.is_none_or(|exit_i| i >= exit_i + POST_EXIT_COOLDOWN_BARS)
+        {
+            if had_pos_before_pending {
+                last_full_exit_bar = Some(i);
+                continue;
+            }
             let (veto_long, veto_short) = fakeout_vetoes.get(i).copied().unwrap_or((false, false));
             let long_spacing = if veto_long {
                 None
