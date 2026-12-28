@@ -219,7 +219,7 @@ JEPA Trader solves this with a **Dual-Stack JEPA Architecture**:
 ### Why the Dual Stack Works So Well
 
 - **Resilience:** The Pure-Rust JEPA provides deterministic geometric features and regime structure with zero external runtime dependencies—no Python interpreter in the live trading loop, no GPU required at inference time, and no risk of a PyTorch memory leak crashing a 24/7 daemon.
-- **Adaptability:** Once a day, a local Apple Silicon MPS `LaunchAgent` retrains the Neural JEPA (`DeepTemporalTransformerJEPA v2`), calibrates its Fakeout and Fast-Exit heads on a blind 30% out-of-sample split (enforcing `≥ 75–80%` precision and `≤ 10%` false positive rate), and writes a clean JSON capability file (`neural_jepa_capability.json`).
+- **Adaptability:** Every 90 minutes (`StartInterval: 5400`), a local Apple Silicon MPS `LaunchAgent` retrains the Neural JEPA (`DeepTemporalTransformerJEPA v2`), calibrates its Fakeout and Fast-Exit heads on a blind 30% out-of-sample split (enforcing `≥ 75–80%` precision and `≤ 10%` false positive rate), and writes a clean JSON capability file (`neural_jepa_capability.json`).
 - **Exact Parity:** The Rust engine hot-reloads that JSON file by checking its modification time (`mtime`) and executes the exact same inference math in both the backtester (`alternative_grid.rs`) and the paper/live bots (`bot.rs`).
 
 > **Why This Matters in Production:** Separating *offline GPU training* (Python/PyTorch) from *online deterministic inference* (Rust) eliminates the #1 operational headache in ML trading: shipping a heavy Python/CUDA stack into a 24/7 execution daemon.
@@ -3224,7 +3224,7 @@ A paper-trading layer is not a toy simulator. It is your **production dress rehe
 
 In JEPA Trader, this layer is split cleanly into two independent Rust binaries:
 
-- **`paper_bot` (`:8787`)**: A deterministic forward-testing daemon that hot-loads promoted combined `LONG + SHORT` strategies from `standalone_backtester` (`:8788`), enforces zero-BBO execution pricing, and persists state atomically to `paper_state.json`.
+- **`paper_bot` (`:8787`)**: A deterministic forward-testing daemon that hot-loads promoted combined `LONG + SHORT` strategies from `standalone_backtester` (`:8788`), enforces zero-BBO execution pricing, and persists state transactionally to SQLite `state.sqlite3` (`paper_state` table, with atomic `paper_state.fallback.json` fallback).
 - **`portal_server` (`:8780`, crate `tr-portal`)**: A lightweight Tokio reverse-proxy and Server-Sent Events (SSE) aggregator that unifies all three trading daemons (`:8788`, `:8787`, `:8789`) into a single 6-tab visual control plane.
 
 ---
@@ -3250,7 +3250,7 @@ In JEPA Trader, this layer is split cleanly into two independent Rust binaries:
 |       neural_jepa_capability.json (zero downtime)                       |
 |                                                                         |
 |  3. State Persistence & Observability                                   |
-|     - Atomic snapshot writes -> paper_state.json                        |
+|     - Transactional writes -> state.sqlite3 (paper_state) + fallback    |
 |     - Exposes live state, trades, & equity curve to portal_server       |
 |                                                                         |
 +-------------------------------------------------------------------------+
@@ -3306,34 +3306,34 @@ To see how these pieces interlock under live market conditions, trace what happe
 | `14:15:02` | `paper_bot` (`:8787`) | Tick wakes up. Checks disk `mtime` on `neural_jepa_capability.json` and `jepa_regime_playbook.json`. Detects a newer `mtime` on `jepa_regime_playbook.json` (updated by the 90-minute trainer); atomically reloads the playbook in memory without restarting. |
 | `14:15:03` | `paper_bot` (`:8787`) | Polls `http://127.0.0.1:8788/results` and `/signal`. Receives the new combined `15m` strategy payload. |
 | `14:15:03` | Validation Gate | Parses both `long` and `short` `AlternativeGridParams`, runs `validate_for_promotion()`, and confirms `is_dashboard_candidate()` (`campaigns > 0 && trades > 0`). |
-| `14:15:03` | Position-Safe Handoff | Checks if `paper_state.json` currently holds an open position. **Case A (Flat):** Immediately activates the new strategy for the `14:15:00` bar. **Case B (In Position):** Keeps the existing position's exit rules intact until flattened, preventing orphaned positions when strategy parameters change. |
+| `14:15:03` | Position-Safe Handoff | Checks if `state.sqlite3` (`paper_state` table) currently holds an open position. **Case A (Flat):** Immediately activates the new strategy for the `14:15:00` bar. **Case B (In Position):** Keeps the existing position's exit rules intact until flattened, preventing orphaned positions when strategy parameters change. |
 | `14:15:04` | Deterministic Evaluation | Evaluates the closed `14:15:00` bar through the active strategy's causal indicators, checks the JEPA regime (`Mean-Reverting` -> `recommended_action: "TRADE"`), and runs the calibrated Fakeout gate (which abstains if `enabled: false`). |
 | `14:15:04` | Paper Execution | A `SHORT` entry triggers. Fill price is computed deterministically as `current_price * (1.0 - 0.0005) = $94,162.90` (5 bps adverse slippage). No BBO lookup is performed. |
-| `14:15:05` | Atomic Persistence | Serializes updated `paper_state.json` to a temporary file in `~/Library/Application Support/Bybit BTC Strategy Lab/` and atomically renames it into place. |
+| `14:15:05` | Transactional Persistence | Upserts the updated state into `state.sqlite3` (`paper_state` table) inside `~/Library/Application Support/Bybit BTC Strategy Lab/` under a file lock (with atomic write-then-rename fallback to `paper_state.fallback.json`). |
 | `14:15:05` | `portal_server` (`:8780`) | Pushes the new state frame over `/api/stream` (SSE). The browser updates the Paper tab's equity curve, active strategy badge, and plots the `SHORT` entry marker on the `14:15` candle. |
 
 Notice what did **not** happen in that 7-second window: no process was restarted, no open position was orphaned, no unvalidated JSON was trusted, and no non-deterministic BBO tick or LLM call touched the execution path.
 
 ### Crash-Safe Persistence & The `--once` Diagnostic Flag
 
-After every tick, `paper_bot` persists its balance, open position, average entry price, unrealized/realized PnL, and trade ledger to `paper_state.json` inside the shared runtime directory (`~/Library/Application Support/Bybit BTC Strategy Lab/`). Because writes use a write-then-rename pattern, a sudden power loss or `SIGKILL` mid-write cannot leave a half-written, corrupt JSON file on disk.
+After every tick, `paper_bot` persists its balance, open position, average entry price, unrealized/realized PnL, and trade ledger to SQLite `state.sqlite3` (`paper_state` table) inside the shared runtime directory (`~/Library/Application Support/Bybit BTC Strategy Lab/`), with an atomic write-then-rename fallback to `paper_state.fallback.json`. Because SQLite commits are ACID-transactional and the fallback uses write-then-rename, a sudden power loss or `SIGKILL` mid-write cannot leave a half-written, corrupt state file on disk.
 
 If you want to verify state recovery or debug a single tick without running a background daemon, `paper_bot` exposes a `--once` flag:
 
 ```bash
-# Run a single deterministic tick, persist paper_state.json, and exit
+# Run a single deterministic tick, persist state.sqlite3, and exit
 ./target/release/paper_bot --tick-secs 60 --port 8787 --once
 ```
 
 > **Why This Matters in Production:** A `--once` flag turns a 24/7 daemon into a deterministic, testable unit. As we will see in Chapter 12, `scripts/stress_test.py` invokes `paper_bot --config-root <tmp> --once` against an ephemeral mock HTTP backtester on port `18788` to prove that 1-candle hot-loading works cleanly in under two seconds.
 
-### Worked Scenario 3: Crash Recovery, `paper_state.json` & 24-Hour Parity Audit
+### Worked Scenario 3: Crash Recovery, `state.sqlite3` & 24-Hour Parity Audit
 
-Suppose `paper_bot` is running on a Mac mini when a macOS update forces a reboot at `03:17 UTC` while the bot is holding an open `LONG` position (`0.045 BTC` entered at `$93,850.00` on the `03:00` 15-minute candle). Here is how atomic persistence and deterministic math prevent silent drift:
+Suppose `paper_bot` is running on a Mac mini when a macOS update forces a reboot at `03:17 UTC` while the bot is holding an open `LONG` position (`0.045 BTC` entered at `$93,850.00` on the `03:00` 15-minute candle). Here is how transactional persistence and deterministic math prevent silent drift:
 
-1. **Before the Reboot (`03:00:04 UTC`):** Immediately after the `LONG` fill, `paper_bot` writes the updated state to `paper_state.json.tmp` inside `~/Library/Application Support/Bybit BTC Strategy Lab/` and calls atomic `rename()` over `paper_state.json`. The snapshot records `balance_usdt`, `open_position` (`side: "long"`, `qty: 0.045`, `entry_price: 93850.0`, `bars_held: 1`), `active_strategy_id`, and the closed trade ledger.
-2. **Reboot & Gap (`03:17–03:22 UTC`):** The machine restarts. No orders are missed on an exchange because this is paper mode, and no state file is corrupted because `rename()` is atomic on APFS.
-3. **Resumption (`03:22:10 UTC`):** `paper_bot` starts up, loads `paper_state.json`, and sees the open `0.045 BTC` `LONG` position. It backfills the `03:15` closed candle from `tr-data` (`bars.sqlite3`), increments `bars_held` to `2`, and evaluates the exact same exit rules (including the 2-Layer MLP Fast-Exit head if `bars_held <= max_bars_held`).
+1. **Before the Reboot (`03:00:04 UTC`):** Immediately after the `LONG` fill, `paper_bot` upserts the updated state into `state.sqlite3` (`paper_state` table) inside `~/Library/Application Support/Bybit BTC Strategy Lab/` (and falls back to atomic `.paper_state.fallback.<pid>.tmp` -> `paper_state.fallback.json` if SQLite is unavailable). The snapshot records `balance_usdt`, `open_position` (`side: "long"`, `qty: 0.045`, `entry_price: 93850.0`, `bars_held: 1`), `active_strategy_id`, and the closed trade ledger.
+2. **Reboot & Gap (`03:17–03:22 UTC`):** The machine restarts. No orders are missed on an exchange because this is paper mode, and no state file is corrupted because SQLite transactions (and `rename()` on APFS) are atomic.
+3. **Resumption (`03:22:10 UTC`):** `paper_bot` starts up, loads `state.sqlite3` (`paper_state` table), and sees the open `0.045 BTC` `LONG` position. It backfills the `03:15` closed candle from `tr-data` (`bars.sqlite3`), increments `bars_held` to `2`, and evaluates the exact same exit rules (including the 2-Layer MLP Fast-Exit head if `bars_held <= max_bars_held`).
 4. **24-Hour Parity Audit:** At the end of the day, you can verify zero drift by exporting the last 96 closed `15m` candles from `bars.sqlite3` and running the exact `active_strategy_id` through `standalone_backtester`. Because `paper_bot` enforces `PaperDirectionMode::Both` and prices every fill at `current_price ± 5 bps` (with zero BBO dependency), every entry timestamp, exit timestamp, and net `% PnL` matches the backtester to the cent.
 
 ---
@@ -3437,7 +3437,7 @@ If all three `/health` endpoints return `200 OK` in under 10 ms and `curl -N` pr
 - [ ] **Enforce identical validation in backtest and paper.** Never let `paper_bot` load a strategy that fails `AlternativeGridParams::validate_for_promotion()` or has zero historical trades (`campaigns > 0 && trades > 0`).
 - [ ] **Keep `PaperDirectionMode::Both` compiled in.** Both `LONG` and `SHORT` must stay active in paper trading at all times.
 - [ ] **Price paper fills strictly with `current_price` + fixed slippage (5 bps).** Never introduce `live_bbo`, WS BBO, or REST BBO dependencies that break backtest parity.
-- [ ] **Persist state atomically (`paper_state.json`) and ship a `--once` flag.** Verify that restarting `paper_bot` preserves balance, open position, and trade history, and that single-tick execution can be automated in CI.
+- [ ] **Persist state transactionally (`state.sqlite3` + atomic fallback) and ship a `--once` flag.** Verify that restarting `paper_bot` preserves balance, open position, and trade history, and that single-tick execution can be automated in CI.
 - [ ] **Watch JEPA JSON artifacts by disk `mtime`.** Hot-reload `neural_jepa_capability.json` and `jepa_regime_playbook.json` with zero downtime.
 - [ ] **Aggregate observability behind one read-safe portal (`:8780`).** Use SSE streaming, bounded connections (`32`), bounded payloads (`4 MB`), and split health/proxy clients so monitoring can never starve execution.
 
@@ -3742,7 +3742,7 @@ By default on macOS, all services share runtime state under:
 ├── jepa_regime_playbook.json     # Live regime routing table (mtime hot-reloaded)
 ├── neural_jepa_capability.json   # Calibrated Neural JEPA weights & gate thresholds (mtime hot-reloaded)
 ├── backtester_state.json         # Latest staged backtester run state
-├── paper_state.json              # Persisted paper_bot balance, position, and trade ledger
+├── state.sqlite3                 # Persisted paper_bot balance, position, and trade ledger (paper_state table; paper_state.fallback.json fallback)
 └── live_bot/                     # live_bot runtime root & live_audit order records
 ```
 
@@ -4077,7 +4077,7 @@ A regime-level safety state instructing `paper_bot` and `live_bot` to block all 
 The explicit CLI flag required to enable real order placement in `live_bot`. Without `--arm-live`, `live_bot` defaults to disarmed dry-run mode (`dry_run: true`), preventing accidental live orders on restart.
 
 **Atomic Persistence**
-Writing state (such as `paper_state.json`) to a temporary file and atomically renaming it over the target path so that a process crash or power loss can never leave a partially written, corrupt file on disk.
+Writing state (such as `paper_state.fallback.json`) to a temporary file and atomically renaming it over the target path so that a process crash or power loss can never leave a partially written, corrupt file on disk.
 
 **BBO (Best Bid/Offer) — Strictly Forbidden**
 The top-of-book bid and ask quotes from an exchange order book. In JEPA Trader, gating or pricing paper/backtest execution on `live_bbo`, WebSocket BBO, or REST BBO is strictly forbidden; all fills use `current_price` + configured slippage (5 bps) to guarantee backtest-to-paper parity.
@@ -4126,7 +4126,6 @@ A fast/slow exponential moving average pair (e.g., `5` and `12` bars) used as a 
 
 **Slippage (Fixed 5 bps)**
 The deterministic execution-cost model (`0.0005` or `0.05%` adverse price adjustment on `current_price`) used identically in `standalone_backtester` and `paper_bot` to ensure exact backtest-to-paper parity without BBO dependencies.
-
 
 ---
 
