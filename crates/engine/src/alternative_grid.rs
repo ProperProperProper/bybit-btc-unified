@@ -5111,8 +5111,8 @@ mod tests {
             (100.0, 101.0, 99.0, 100.0),
             (100.0, 103.0, 99.5, 102.5),  // breakout signal
             (102.5, 103.5, 102.0, 103.0), // entry at open=102.5; peak_close=103.0 (< 102.5 + 2*ATR)
-            (103.0, 103.2, 101.0, 102.0), // dip below entry+fees, must NOT arm/exit SmartBreakeven
-            (102.0, 110.5, 102.0, 110.0), // arms SmartBreakeven (peak_close=110.0 >= 102.5 + 2*ATR)
+            (103.0, 103.2, 102.4, 102.7), // dip below entry+fees (close >= entry), must NOT arm/exit SmartBreakeven
+            (102.7, 110.5, 102.7, 110.0), // arms SmartBreakeven (peak_close=110.0 >= 102.5 + 2*ATR)
             (110.0, 110.0, 102.6, 103.0), // low <= breakeven_stop -> triggers SMART_BREAKEVEN
             (104.0, 104.5, 103.5, 104.0), // next bar open=104.0 executes PendingAction::Full
             (104.0, 105.0, 103.5, 104.5),

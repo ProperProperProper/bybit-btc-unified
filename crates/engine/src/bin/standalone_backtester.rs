@@ -239,12 +239,11 @@ fn timeframe_from_interval_minutes(interval_minutes: usize) -> tr_core::Timefram
     }
 }
 
-fn score_combined_report(
-    report: &StagedResearchReport,
+fn score_combined_result(
+    res: &tr_engine::BacktestResult,
     candles: &[tr_core::Bar],
+    warmup_start: usize,
 ) -> Option<(f64, f64, f64, f64, f64, usize)> {
-    let cls = report.combined_long_short.as_ref()?;
-    let res = &cls.result;
     let trade_count = res.total_trades.max(res.trades.len());
     if trade_count < tr_engine::MIN_BACKTEST_TRADES || !tr_engine::is_promotion_eligible(res) {
         return None;
@@ -268,7 +267,7 @@ fn score_combined_report(
     // regimes as possible rather than single-regime flukes.
     let regime_mult = if !candles.is_empty() && !res.trades.is_empty() {
         let tags = tr_engine::jepa_analyzer::tag_candles_jepa(candles);
-        let warmup = report.config.warmup_start.min(tags.len());
+        let warmup = warmup_start.min(tags.len());
         let mut observed = std::collections::HashSet::new();
         let mut ts_to_regime = std::collections::HashMap::with_capacity(tags.len());
         for (idx, tag) in tags.iter().enumerate() {
@@ -331,6 +330,210 @@ fn score_combined_report(
         max_drawdown,
         trade_count,
     ))
+}
+
+fn score_combined_report(
+    report: &StagedResearchReport,
+    candles: &[tr_core::Bar],
+) -> Option<(f64, f64, f64, f64, f64, usize)> {
+    let cls = report.combined_long_short.as_ref()?;
+    score_combined_result(&cls.result, candles, report.config.warmup_start)
+}
+
+fn has_both_long_and_short_legs(res: &tr_engine::BacktestResult) -> bool {
+    let mut has_long = false;
+    let mut has_short = false;
+    for t in &res.trades {
+        if let Some(snap) = t.strategy_snapshot.as_ref() {
+            match snap.params.direction {
+                tr_engine::TradeDirection::Long => has_long = true,
+                tr_engine::TradeDirection::Short => has_short = true,
+                tr_engine::TradeDirection::Combined => {}
+            }
+        }
+        if has_long && has_short {
+            return true;
+        }
+    }
+    false
+}
+
+/// Computes unified `(net_pnl, profit_factor, win_rate, max_drawdown_pct, trade_count, score)`
+/// for both newly discovered and refreshed archived `strategy_library` entries.
+fn compute_strategy_library_metrics(
+    res: &tr_engine::BacktestResult,
+) -> (f64, f64, f64, f64, usize, f64) {
+    let net_pnl: f64 = res.trades.iter().map(|t| t.net_pnl).sum();
+    let gross_profit: f64 = res
+        .trades
+        .iter()
+        .filter(|t| t.net_pnl > 0.0)
+        .map(|t| t.net_pnl)
+        .sum();
+    let gross_loss: f64 = res
+        .trades
+        .iter()
+        .filter(|t| t.net_pnl < 0.0)
+        .map(|t| t.net_pnl.abs())
+        .sum();
+    let profit_factor = if gross_loss > 1e-9 {
+        gross_profit / gross_loss
+    } else if gross_profit > 0.0 {
+        99.0
+    } else {
+        0.0
+    };
+    let win_rate = if res.win_rate.is_finite() {
+        res.win_rate
+    } else {
+        0.0
+    };
+    let max_dd = if res.max_drawdown.is_finite() {
+        res.max_drawdown
+    } else {
+        100.0
+    };
+    let trade_count = res.total_trades.max(res.trades.len());
+    let n_f = trade_count as f64;
+    let score = if tr_engine::is_promotion_eligible(res)
+        && res.total_return_pct.is_finite()
+        && res.win_rate.is_finite()
+    {
+        let dd = max_dd.max(5.0);
+        (res.total_return_pct / dd) * (n_f / (n_f + 10.0)) * (win_rate / 100.0).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
+    (net_pnl, profit_factor, win_rate, max_dd, trade_count, score)
+}
+
+type LibraryCandidate = (
+    String,
+    tr_engine::AlternativeGridParams,
+    tr_engine::AlternativeGridParams,
+    Vec<tr_engine::Trade>,
+);
+
+/// Retests all archived `combined` strategies for `interval_minutes` on the latest
+/// 5-day candle window, refreshes their SQLite metrics/scores, and lets any eligible
+/// combined LONG+SHORT archived strategy compete with and beat `report.combined_long_short`.
+fn retest_and_compete_archived_strategies(
+    db: &Path,
+    interval_minutes: usize,
+    candles: &[tr_core::Bar],
+    report: &mut StagedResearchReport,
+) -> Vec<LibraryCandidate> {
+    let mut library_candidates = Vec::new();
+    let Ok(entries) = tr_engine::strategy_library::list_strategies(db, None, 200) else {
+        return library_candidates;
+    };
+    let five_day_bars = 5 * 24 * 60 / interval_minutes.max(1);
+    let score_start = candles.len().saturating_sub(five_day_bars);
+    let score_end = candles.len();
+    let mut best_score = score_combined_report(report, candles).map(|m| m.0);
+
+    for entry in entries {
+        if !entry.direction.eq_ignore_ascii_case("combined")
+            || entry.interval_minutes as usize != interval_minutes
+        {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&entry.params_json) else {
+            continue;
+        };
+        let (Ok(mut long_p), Ok(mut short_p)) = (
+            serde_json::from_value::<tr_engine::AlternativeGridParams>(
+                val.get("long_params").cloned().unwrap_or_default(),
+            ),
+            serde_json::from_value::<tr_engine::AlternativeGridParams>(
+                val.get("short_params").cloned().unwrap_or_default(),
+            ),
+        ) else {
+            continue;
+        };
+        long_p.direction = tr_engine::TradeDirection::Combined;
+        short_p.direction = tr_engine::TradeDirection::Combined;
+        if long_p.validate_for_promotion().is_err() || short_p.validate_for_promotion().is_err() {
+            continue;
+        }
+        long_p.direction = tr_engine::TradeDirection::Long;
+        short_p.direction = tr_engine::TradeDirection::Short;
+        let long_allocation = val
+            .get("long_allocation")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+            .unwrap_or_else(|| long_p.allocation.unwrap_or(0.95));
+        let short_allocation = val
+            .get("short_allocation")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
+            .unwrap_or_else(|| short_p.allocation.unwrap_or(0.95));
+        let combined_params = tr_engine::alternative_grid::CombinedLongShortParams {
+            long: long_p.clone(),
+            short: short_p.clone(),
+            long_allocation,
+            short_allocation,
+        };
+        if let Ok(res) = tr_engine::alternative_grid::run_combined_long_short_replay_range(
+            "BTCUSDT",
+            interval_minutes,
+            candles,
+            combined_params,
+            report.config.capital,
+            report.config.slippage_bps,
+            report.config.commission,
+            score_start,
+            score_end,
+            None,
+        ) {
+            let (fresh_net_pnl, fresh_pf, fresh_wr, fresh_dd, tc, fresh_score) =
+                compute_strategy_library_metrics(&res);
+            let mut refreshed = entry.clone();
+            refreshed.net_pnl = fresh_net_pnl;
+            refreshed.profit_factor = fresh_pf;
+            refreshed.win_rate = fresh_wr;
+            refreshed.max_drawdown_pct = fresh_dd;
+            refreshed.trade_count = tc;
+            refreshed.score = fresh_score;
+            refreshed.updated_at = chrono::Utc::now().to_rfc3339();
+            if let Err(e) = tr_engine::upsert_strategy(db, &refreshed) {
+                eprintln!(
+                    "[backtester] failed to refresh archived strategy {}: {e}",
+                    entry.id
+                );
+            }
+            if has_both_long_and_short_legs(&res)
+                && let Some(cand_metrics) =
+                    score_combined_result(&res, candles, report.config.warmup_start)
+                && best_score.is_none_or(|curr| cand_metrics.0 > curr)
+            {
+                eprintln!(
+                    "[backtester] archived strategy {} beat {}m winner (score {:.4} > {:.4}, ret={:.2}%, dd={:.2}%, trades={})",
+                    entry.id,
+                    interval_minutes,
+                    cand_metrics.0,
+                    best_score.unwrap_or(f64::NEG_INFINITY),
+                    res.total_return_pct,
+                    res.max_drawdown,
+                    tc,
+                );
+                best_score = Some(cand_metrics.0);
+                report.combined_long_short = Some(tr_engine::staged_research::CombinedLongShortReport {
+                    best_long_candidate_id: format!("archived:{}:long", entry.id),
+                    best_short_candidate_id: format!("archived:{}:short", entry.id),
+                    long_params: long_p.clone(),
+                    short_params: short_p.clone(),
+                    long_allocation,
+                    short_allocation,
+                    result: res.clone(),
+                });
+            }
+            if !res.trades.is_empty() {
+                library_candidates.push((entry.id, long_p, short_p, res.trades));
+            }
+        }
+    }
+    library_candidates
 }
 
 fn select_best_timeframe_winner(
@@ -467,6 +670,7 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
             Vec<tr_core::Bar>,
             StagedResearchReport,
             Vec<TimeframeComparisonEntry>,
+            Vec<LibraryCandidate>,
         )> {
             let bag = tr_engine::load_strategy_bag(&strategy_bag_path(&db));
             let seed_winner_owned = bag
@@ -549,6 +753,8 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                 });
             let seed_winner = seed_winner_owned.as_ref();
             let mut interval_results = Vec::new();
+            let mut candidates_by_interval: std::collections::HashMap<usize, Vec<LibraryCandidate>> =
+                std::collections::HashMap::new();
             for (tf, interval_minutes) in [
                 (tr_core::Timeframe::M5, 5usize),
                 (tr_core::Timeframe::M15, 15usize),
@@ -592,7 +798,7 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                     std::path::Path::new("config"),
                     interval_minutes,
                 ) {
-                    Ok(report) => {
+                    Ok(mut report) => {
                         if let Some(cls) = report.combined_long_short.as_ref() {
                             let combined_candidate = tr_engine::StagedCandidateReport {
                                 candidate_id: format!(
@@ -644,30 +850,8 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                 .max_by_key(|(_, count)| *count)
                                 .map(|(regime, _)| regime.clone())
                                 .unwrap_or_else(|| "All".to_string());
-                            let net_pnl: f64 = cls.result.trades.iter().map(|t| t.net_pnl).sum();
-                            let gross_profit: f64 = cls
-                                .result
-                                .trades
-                                .iter()
-                                .filter(|t| t.net_pnl > 0.0)
-                                .map(|t| t.net_pnl)
-                                .sum();
-                            let gross_loss: f64 = cls
-                                .result
-                                .trades
-                                .iter()
-                                .filter(|t| t.net_pnl < 0.0)
-                                .map(|t| t.net_pnl.abs())
-                                .sum();
-                            let profit_factor = if gross_loss > 0.0 {
-                                gross_profit / gross_loss
-                            } else if gross_profit > 0.0 {
-                                gross_profit
-                            } else {
-                                0.0
-                            };
-                            let score = cls.result.total_return_pct
-                                / (1.0 + cls.result.max_drawdown.abs());
+                            let (net_pnl, profit_factor, win_rate, max_drawdown_pct, trade_count, score) =
+                                compute_strategy_library_metrics(&cls.result);
                             let now_iso = chrono::Utc::now().to_rfc3339();
                             let lib_entry = tr_engine::StrategyLibraryEntry {
                                 id: format!(
@@ -684,9 +868,9 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                 exit_summary: format!("{:?}", combined_candidate.params.exits),
                                 net_pnl,
                                 profit_factor,
-                                win_rate: cls.result.win_rate,
-                                max_drawdown_pct: cls.result.max_drawdown,
-                                trade_count: cls.result.trades.len(),
+                                win_rate,
+                                max_drawdown_pct,
+                                trade_count,
                                 score,
                                 params_json: serde_json::to_string(&serde_json::json!({
                                     "long_params": cls.long_params,
@@ -705,6 +889,13 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                 );
                             }
                         }
+                        let tf_library_candidates = retest_and_compete_archived_strategies(
+                            &db,
+                            interval_minutes,
+                            &candles,
+                            &mut report,
+                        );
+                        candidates_by_interval.insert(interval_minutes, tf_library_candidates);
                         interval_results.push((interval_minutes, candles, report));
                     }
                     Err(err) => {
@@ -714,10 +905,15 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                     }
                 }
             }
-            select_best_timeframe_winner(interval_results)
+            select_best_timeframe_winner(interval_results).map(|(c, r, cmp)| {
+                let lib_cands = candidates_by_interval
+                    .remove(&r.window.interval_minutes)
+                    .unwrap_or_default();
+                (c, r, cmp, lib_cands)
+            })
         })();
         match result {
-            Ok((candles, report, timeframe_comparison)) => {
+            Ok((candles, report, timeframe_comparison, library_candidates)) => {
                 let id = report.run_id.clone();
                 let mut jepa_analysis = None;
                 let mut bag_count = state
@@ -780,143 +976,6 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                         lw_cvar_score,
                         cvar_loss
                     );
-                }
-                // Evaluate saved combined Long+Short library strategies on the same
-                // candle window so JEPA can assign complementary per-regime specialists
-                // (e.g. a swing specialist for Mean-Reverting alongside the trend sniper).
-                let mut library_candidates: Vec<(
-                    String,
-                    tr_engine::AlternativeGridParams,
-                    tr_engine::AlternativeGridParams,
-                    Vec<tr_engine::Trade>,
-                )> = Vec::new();
-                if let Ok(entries) = tr_engine::strategy_library::list_strategies(&db, None, 50) {
-                    let five_day_bars = 5 * 24 * 60 / report.window.interval_minutes.max(1);
-                    let score_start = candles.len().saturating_sub(five_day_bars);
-                    let score_end = candles.len();
-                    for entry in entries {
-                        if !entry.direction.eq_ignore_ascii_case("combined")
-                            || entry.interval_minutes as usize != report.window.interval_minutes
-                        {
-                            continue;
-                        }
-                        let Ok(val) = serde_json::from_str::<serde_json::Value>(&entry.params_json)
-                        else {
-                            continue;
-                        };
-                        let (Ok(mut long_p), Ok(mut short_p)) = (
-                            serde_json::from_value::<tr_engine::AlternativeGridParams>(
-                                val.get("long_params").cloned().unwrap_or_default(),
-                            ),
-                            serde_json::from_value::<tr_engine::AlternativeGridParams>(
-                                val.get("short_params").cloned().unwrap_or_default(),
-                            ),
-                        ) else {
-                            continue;
-                        };
-                        long_p.direction = tr_engine::TradeDirection::Combined;
-                        short_p.direction = tr_engine::TradeDirection::Combined;
-                        if long_p.validate_for_promotion().is_err()
-                            || short_p.validate_for_promotion().is_err()
-                        {
-                            continue;
-                        }
-                        long_p.direction = tr_engine::TradeDirection::Long;
-                        short_p.direction = tr_engine::TradeDirection::Short;
-                        let long_allocation = val
-                            .get("long_allocation")
-                            .and_then(|v| v.as_f64())
-                            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
-                            .unwrap_or_else(|| long_p.allocation.unwrap_or(0.95));
-                        let short_allocation = val
-                            .get("short_allocation")
-                            .and_then(|v| v.as_f64())
-                            .filter(|v| v.is_finite() && *v > 0.0 && *v <= 1.0)
-                            .unwrap_or_else(|| short_p.allocation.unwrap_or(0.95));
-                        let combined_params = tr_engine::alternative_grid::CombinedLongShortParams {
-                            long: long_p.clone(),
-                            short: short_p.clone(),
-                            long_allocation,
-                            short_allocation,
-                        };
-                        if let Ok(res) = tr_engine::alternative_grid::run_combined_long_short_replay_range(
-                            "BTCUSDT",
-                            report.window.interval_minutes,
-                            &candles,
-                            combined_params,
-                            report.config.capital,
-                            report.config.slippage_bps,
-                            report.config.commission,
-                            score_start,
-                            score_end,
-                            None,
-                        ) {
-                            // Always refresh archived strategy metrics & score in SQLite
-                            // on the latest 5-day candle window so rankings never go stale.
-                            let fresh_net_pnl: f64 = res.trades.iter().map(|t| t.net_pnl).sum();
-                            let fresh_gp: f64 = res
-                                .trades
-                                .iter()
-                                .filter(|t| t.net_pnl > 0.0)
-                                .map(|t| t.net_pnl)
-                                .sum();
-                            let fresh_gl: f64 = res
-                                .trades
-                                .iter()
-                                .filter(|t| t.net_pnl < 0.0)
-                                .map(|t| t.net_pnl.abs())
-                                .sum();
-                            let fresh_pf = if fresh_gl > 1e-9 {
-                                fresh_gp / fresh_gl
-                            } else if fresh_gp > 0.0 {
-                                99.0
-                            } else {
-                                0.0
-                            };
-                            let tc = res.total_trades.max(res.trades.len());
-                            let n_f = tc as f64;
-                            let fresh_score = if tr_engine::is_promotion_eligible(&res)
-                                && res.total_return_pct.is_finite()
-                                && res.win_rate.is_finite()
-                            {
-                                let dd = if res.max_drawdown.is_finite() {
-                                    res.max_drawdown.max(5.0)
-                                } else {
-                                    100.0
-                                };
-                                (res.total_return_pct / dd)
-                                    * (n_f / (n_f + 10.0))
-                                    * (res.win_rate / 100.0).clamp(0.0, 1.0)
-                            } else {
-                                0.0
-                            };
-                            let mut refreshed = entry.clone();
-                            refreshed.net_pnl = fresh_net_pnl;
-                            refreshed.profit_factor = fresh_pf;
-                            refreshed.win_rate = if res.win_rate.is_finite() {
-                                res.win_rate
-                            } else {
-                                0.0
-                            };
-                            refreshed.max_drawdown_pct = if res.max_drawdown.is_finite() {
-                                res.max_drawdown
-                            } else {
-                                100.0
-                            };
-                            refreshed.trade_count = tc;
-                            refreshed.score = fresh_score;
-                            refreshed.updated_at = chrono::Utc::now().to_rfc3339();
-                            if let Err(e) = tr_engine::upsert_strategy(&db, &refreshed) {
-                                eprintln!(
-                                    "[backtester] failed to refresh archived strategy {}: {e}",
-                                    entry.id
-                                );
-                            }
-                            if !res.trades.is_empty() {
-                                library_candidates.push((entry.id, long_p, short_p, res.trades));
-                            }
-                        }
-                    }
                 }
                 let playbook = tr_engine::jepa_playbook::build_jepa_regime_playbook_with_candidates(
                     &candles,
@@ -1654,5 +1713,97 @@ mod tests {
             winner.window.interval_minutes, 15,
             "multi-regime 20-trade strategy within 4.99% DD must beat 3-trade single-regime 0.2% DD fluke"
         );
+    }
+
+    #[test]
+    fn compute_strategy_library_metrics_is_consistent_and_handles_edge_cases() {
+        let trades: Vec<tr_engine::Trade> = (0..20)
+            .map(|i| tr_engine::Trade {
+                entry_time: (100 + i * 10).to_string(),
+                exit_time: (105 + i * 10).to_string(),
+                entry_price: 50_000.0,
+                exit_price: 50_500.0,
+                qty: 0.01,
+                gross_pnl: if i % 3 == 0 { -1.0 } else { 2.0 },
+                costs: 0.0,
+                net_pnl: if i % 3 == 0 { -1.0 } else { 2.0 },
+                return_pct: if i % 3 == 0 { -0.5 } else { 1.0 },
+                reason: "tp".to_string(),
+                strategy_snapshot: None,
+            })
+            .collect();
+        let mut res = tr_engine::BacktestResult {
+            symbol: "BTCUSDT".to_string(),
+            interval: 15,
+            params: tr_engine::StrategyParams::default(),
+            trades,
+            total_return_pct: 12.0,
+            win_rate: 70.0,
+            profit_factor: 2.0,
+            max_drawdown: 2.0,
+            total_trades: 20,
+            sharpe: 1.5,
+            ending_equity: 112.0,
+            funding_pnl: 0.0,
+            opportunity_count: 20,
+        };
+        let (pnl, pf, wr, dd, tc, score) = compute_strategy_library_metrics(&res);
+        assert!(pnl > 0.0);
+        assert!(pf > 1.0);
+        assert_eq!(wr, 70.0);
+        assert_eq!(dd, 2.0);
+        assert_eq!(tc, 20);
+        let expected = (12.0 / 5.0) * (20.0 / 30.0) * 0.70;
+        assert!((score - expected).abs() < 1e-9);
+
+        // Ineligible (> 4.99% DD) must score 0.0
+        res.max_drawdown = 8.0;
+        let (_, _, _, _, _, inelig_score) = compute_strategy_library_metrics(&res);
+        assert_eq!(inelig_score, 0.0);
+    }
+
+    #[test]
+    fn has_both_long_and_short_legs_enforces_combined_requirement() {
+        let make_leg_trade = |dir: tr_engine::TradeDirection| tr_engine::Trade {
+            entry_time: "100".to_string(),
+            exit_time: "200".to_string(),
+            entry_price: 50_000.0,
+            exit_price: 50_500.0,
+            qty: 0.01,
+            gross_pnl: 5.0,
+            costs: 0.0,
+            net_pnl: 5.0,
+            return_pct: 1.0,
+            reason: "tp".to_string(),
+            strategy_snapshot: Some(tr_engine::model::TradeStrategySnapshot {
+                symbol: "BTCUSDT".to_string(),
+                interval: 15,
+                params: tr_engine::StrategyParams {
+                    direction: dir,
+                    ..tr_engine::StrategyParams::default()
+                },
+                target_cap_pct: 5.0,
+                stop_cap_pct: 2.0,
+                signal_time: Some(100),
+            }),
+        };
+        let mut res = tr_engine::BacktestResult {
+            symbol: "BTCUSDT".to_string(),
+            interval: 15,
+            params: tr_engine::StrategyParams::default(),
+            trades: vec![make_leg_trade(tr_engine::TradeDirection::Long)],
+            total_return_pct: 5.0,
+            win_rate: 100.0,
+            profit_factor: 99.0,
+            max_drawdown: 1.0,
+            total_trades: 1,
+            sharpe: 1.0,
+            ending_equity: 105.0,
+            funding_pnl: 0.0,
+            opportunity_count: 1,
+        };
+        assert!(!has_both_long_and_short_legs(&res));
+        res.trades.push(make_leg_trade(tr_engine::TradeDirection::Short));
+        assert!(has_both_long_and_short_legs(&res));
     }
 }
