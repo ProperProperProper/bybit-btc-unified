@@ -259,3 +259,106 @@ pub fn liquidation_price(
         PositionSide::Short => Err(AccountingError::InvalidResult),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sample_tier() -> RiskTier {
+        RiskTier {
+            risk_limit: 2_000_000.0,
+            maintenance_margin_rate: 0.005,
+            maintenance_margin_deduction: 0.0,
+        }
+    }
+
+    fn sample_acct() -> AccountInputs {
+        AccountInputs {
+            wallet_balance: 1_000.0,
+            realized_pnl: 0.0,
+            entry_fee: 0.0,
+            funding_paid: 0.0,
+            funding_received: 0.0,
+            taker_fee_rate: 0.00055,
+        }
+    }
+
+    #[test]
+    fn isolated_margin_long_and_short_liquidation_boundaries() {
+        let tier = sample_tier();
+        let long_pos = IsolatedPosition {
+            side: PositionSide::Long,
+            quantity: 0.1,
+            entry_price: 50_000.0,
+            mark_price: 50_000.0,
+            leverage: 11.0,
+            extra_margin: 0.0,
+            risk_tier: tier,
+        };
+        let snap = calculate(long_pos, sample_acct()).expect("valid long");
+        assert!(snap.bankruptcy_price < snap.liquidation_price);
+        assert!(snap.liquidation_price < long_pos.entry_price);
+        assert!(!snap.liquidation_triggered);
+
+        let mut liq_pos = long_pos;
+        liq_pos.mark_price = snap.liquidation_price;
+        let liq_snap = calculate(liq_pos, sample_acct()).expect("liq");
+        assert!(liq_snap.liquidation_triggered);
+
+        let short_pos = IsolatedPosition {
+            side: PositionSide::Short,
+            quantity: 0.1,
+            entry_price: 50_000.0,
+            mark_price: 50_000.0,
+            leverage: 11.0,
+            extra_margin: 0.0,
+            risk_tier: tier,
+        };
+        let s_snap = calculate(short_pos, sample_acct()).expect("valid short");
+        assert!(s_snap.liquidation_price > short_pos.entry_price);
+        assert!(s_snap.bankruptcy_price > s_snap.liquidation_price);
+        assert!(!s_snap.liquidation_triggered);
+
+        let mut s_liq_pos = short_pos;
+        s_liq_pos.mark_price = s_snap.liquidation_price;
+        let s_liq = calculate(s_liq_pos, sample_acct()).expect("s_liq");
+        assert!(s_liq.liquidation_triggered);
+    }
+
+    #[test]
+    fn isolated_margin_rejects_nan_inf_and_invalid_inputs() {
+        let tier = sample_tier();
+        let bad_qty = IsolatedPosition {
+            side: PositionSide::Long,
+            quantity: f64::NAN,
+            entry_price: 50_000.0,
+            mark_price: 50_000.0,
+            leverage: 11.0,
+            extra_margin: 0.0,
+            risk_tier: tier,
+        };
+        assert!(calculate(bad_qty, sample_acct()).is_err());
+
+        let inf_mark = IsolatedPosition {
+            side: PositionSide::Long,
+            quantity: 0.1,
+            entry_price: 50_000.0,
+            mark_price: f64::INFINITY,
+            leverage: 11.0,
+            extra_margin: 0.0,
+            risk_tier: tier,
+        };
+        assert!(calculate(inf_mark, sample_acct()).is_err());
+
+        let zero_mark = IsolatedPosition {
+            side: PositionSide::Long,
+            quantity: 0.1,
+            entry_price: 50_000.0,
+            mark_price: 0.0,
+            leverage: 11.0,
+            extra_margin: 0.0,
+            risk_tier: tier,
+        };
+        assert!(calculate(zero_mark, sample_acct()).is_err());
+    }
+}
