@@ -5073,8 +5073,7 @@ impl PaperTradingBot {
                     let is_improved = match self.cached_backtester_winner.as_ref() {
                         None => true,
                         Some(cur) => {
-                            (candidate.run_id != cur.run_id || candidate.run_id == "unknown")
-                                && candidate.score > cur.score
+                            candidate.run_id != cur.run_id || candidate.run_id == "unknown"
                         }
                     };
                     if is_improved {
