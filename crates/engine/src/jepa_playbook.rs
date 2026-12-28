@@ -149,6 +149,20 @@ impl JepaRegimePlaybook {
         self.entry_for_regime(regime_label)
             .is_some_and(RegimePlaybookEntry::is_stand_down)
     }
+
+    /// Returns `true` if the playbook includes a `complementary_specialist` whose
+    /// `target_regimes` covers `regime_label` (separator- and case-normalized).
+    pub fn has_complementary_specialist_for_regime(&self, regime_label: &str) -> bool {
+        let target = normalize_regime_label(regime_label);
+        if target.is_empty() {
+            return false;
+        }
+        self.complementary_specialist.as_ref().is_some_and(|c| {
+            c.target_regimes
+                .iter()
+                .any(|r| normalize_regime_label(r) == target)
+        })
+    }
 }
 
 /// Loads and parses `jepa_regime_playbook.json` from `path`.

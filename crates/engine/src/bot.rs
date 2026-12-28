@@ -963,17 +963,10 @@ impl PaperTradingBot {
         if playbook.interval_minutes != 0 && playbook.interval_minutes != self.active_interval {
             return None;
         }
-        if playbook.is_stand_down(regime) {
-            let has_complementary = playbook.complementary_specialist.as_ref().is_some_and(|c| {
-                c.target_regimes
-                    .iter()
-                    .any(|r| crate::jepa_playbook::normalize_regime_label(r) == crate::jepa_playbook::normalize_regime_label(regime))
-            });
-            if has_complementary {
-                None
-            } else {
-                Some(regime.to_string())
-            }
+        if playbook.is_stand_down(regime)
+            && !playbook.has_complementary_specialist_for_regime(regime)
+        {
+            Some(regime.to_string())
         } else {
             None
         }

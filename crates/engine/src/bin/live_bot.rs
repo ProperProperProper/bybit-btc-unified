@@ -376,7 +376,9 @@ fn should_block_opening_playbook_stand_down(
         return None;
     }
     let regime = snap.jepa_regime.as_ref()?.regime.as_str();
-    if playbook.is_stand_down(regime) {
+    if playbook.is_stand_down(regime)
+        && !playbook.has_complementary_specialist_for_regime(regime)
+    {
         Some(regime.to_string())
     } else {
         None
@@ -2336,7 +2338,7 @@ mod tests {
         // Wildcard interval_minutes == 0 applies to any bot interval
         let wildcard_playbook = tr_engine::jepa_playbook::JepaRegimePlaybook {
             interval_minutes: 0,
-            regimes: vec![stand_down_entry],
+            regimes: vec![stand_down_entry.clone()],
             ..Default::default()
         };
         assert_eq!(
@@ -2346,6 +2348,50 @@ mod tests {
         assert_eq!(
             should_block_opening_playbook_stand_down(true, &snap, Some(&wildcard_playbook)),
             None
+        );
+
+        // Complementary specialist covering this STAND_DOWN regime exempts it from blocking
+        let comp_covering_playbook = tr_engine::jepa_playbook::JepaRegimePlaybook {
+            interval_minutes: 30,
+            regimes: vec![stand_down_entry.clone()],
+            complementary_specialist: Some(tr_engine::jepa_playbook::ComplementarySpecialist {
+                candidate_id: "comp_1".to_string(),
+                target_regimes: vec!["high_vol_chop".to_string()],
+                long_params: Default::default(),
+                short_params: Default::default(),
+                incremental_net_pnl: 100.0,
+                trade_count: 10,
+                win_rate: 0.6,
+                profit_factor: 1.5,
+                covered_windows: 2,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            should_block_opening_playbook_stand_down(false, &snap, Some(&comp_covering_playbook)),
+            None
+        );
+
+        // Complementary specialist covering a DIFFERENT regime does NOT exempt this STAND_DOWN regime
+        let comp_other_playbook = tr_engine::jepa_playbook::JepaRegimePlaybook {
+            interval_minutes: 30,
+            regimes: vec![stand_down_entry],
+            complementary_specialist: Some(tr_engine::jepa_playbook::ComplementarySpecialist {
+                candidate_id: "comp_2".to_string(),
+                target_regimes: vec!["mean_reverting".to_string()],
+                long_params: Default::default(),
+                short_params: Default::default(),
+                incremental_net_pnl: 100.0,
+                trade_count: 10,
+                win_rate: 0.6,
+                profit_factor: 1.5,
+                covered_windows: 2,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(
+            should_block_opening_playbook_stand_down(false, &snap, Some(&comp_other_playbook)),
+            Some("High-Vol Chop".to_string())
         );
     }
 
