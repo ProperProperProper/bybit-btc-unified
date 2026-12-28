@@ -1069,6 +1069,7 @@ async fn sync_and_reconcile_once(
                     }) {
                         Ok(dpnl)
                             if effective_max_daily_loss_usd.is_finite()
+                                && effective_max_daily_loss_usd > 0.0
                                 && dpnl <= -effective_max_daily_loss_usd =>
                         {
                             armed.store(false, Ordering::SeqCst);

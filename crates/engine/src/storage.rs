@@ -449,8 +449,11 @@ pub fn load_trading_system(root: &Path) -> Result<TradingSystemConfig> {
 
 fn atomic_write(path: &Path, content: &[u8]) -> Result<()> {
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static TMP_SEQ: AtomicU64 = AtomicU64::new(0);
     let file_name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
-    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}", std::process::id()));
+    let seq = TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = path.with_file_name(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
     let write_res = (|| -> Result<()> {
         let mut file = std::fs::OpenOptions::new()
             .write(true)
