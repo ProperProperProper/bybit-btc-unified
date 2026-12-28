@@ -1691,7 +1691,7 @@ async function loadPaper() {
     kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
     kvCard('Paper Balance', fmtUsd(d.paper_balance)),
     kvCard('Realized PnL', trades.length > 0 ? `${fmtUsd(realizedPnl)} (${fmtPct(paperCumPct)})` : '$0.00 (0.00%)', trades.length > 0 ? (realizedPnl >= 0 ? 'ok' : 'err') : undefined),
-    kvCard('CumP / CumL', `${fmtUsd(paperCumP)} / ${fmtUsd(paperCumL)}`, paperCumP >= Math.abs(paperCumL) ? 'ok' : 'err'),
+    `<div class="kv"><div class="kv-label">CumP / CumL</div><div class="kv-val"><span class="badge ok">${escapeHtml(fmtUsd(paperCumP))}</span> <span class="badge err">${escapeHtml(fmtUsd(paperCumL))}</span></div></div>`,
     kvCard('Unrealized PnL', posList.length > 0 && mark !== null ? fmtUsd(unrealizedPnl) : 'Flat', posList.length > 0 ? (unrealizedPnl >= 0 ? 'ok' : 'err') : undefined),
     kvCard('Interval', d.active_interval ? d.active_interval + 'm' : '--'),
     kvCard('Open Positions', posList.length),
@@ -1835,7 +1835,7 @@ async function loadLive() {
     kvCard(isLive ? 'Wallet Balance' : 'Dry-Run Wallet', displayWallet !== null ? fmtUsd(displayWallet) : '--'),
     kvCard('Leverage', typeof la.leverage === 'number' ? la.leverage + 'x' : '--'),
     kvCard(isLive ? 'Cumulative PnL' : 'Dry-Run Cumul. PnL', pnlDisplayText, displayPnl > 0 ? 'ok' : (displayPnl < 0 ? 'err' : undefined)),
-    kvCard('CumP / CumL', `${fmtUsd(liveCumP)} / ${fmtUsd(liveCumL)}`, liveCumP >= Math.abs(liveCumL) ? 'ok' : 'err'),
+    `<div class="kv"><div class="kv-label">CumP / CumL</div><div class="kv-val"><span class="badge ok">${escapeHtml(fmtUsd(liveCumP))}</span> <span class="badge err">${escapeHtml(fmtUsd(liveCumL))}</span></div></div>`,
   ].join('');
 
   // Live Exchange Position
