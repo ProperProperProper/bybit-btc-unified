@@ -2041,8 +2041,23 @@ function refreshAll() {
   if (active === 'library') loadLibrary();
 }
 
+function refreshActiveData() {
+  loadHealth();
+  const active = document.querySelector('.tab-btn.active')?.dataset.tab;
+  if (active === 'backtester') loadBacktester();
+  if (active === 'jepa') loadJepa();
+  if (active === 'paper') loadPaper();
+  if (active === 'live') loadLive();
+  if (active === 'library') loadLibrary();
+}
+
 loadHealth();
-setInterval(loadHealth, 10000);
+setInterval(() => {
+  if (!document.hidden) refreshActiveData();
+}, 10000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) refreshActiveData();
+});
 
 // Real-time SSE candle stream (reads local paper_bot WebSocket-fed memory; zero external API calls)
 (function connectCandleStream() {
