@@ -1806,18 +1806,26 @@ async function loadLive() {
     errBanner.innerHTML = '';
   }
 
-  const maxLossLabel = la.max_daily_loss_usd > 0
-    ? fmtUsd(la.max_daily_loss_usd)
-    : (typeof la.wallet_balance === 'number' ? fmtUsd(la.wallet_balance * 0.2) + ' (20%)' : '20% wallet');
+  const isLive = Boolean(la.armed);
+  const displayWallet = isLive
+    ? (typeof la.wallet_balance === 'number' ? la.wallet_balance : null)
+    : (typeof d.paper_balance === 'number' ? d.paper_balance : (typeof la.wallet_balance === 'number' ? la.wallet_balance : null));
+  const dryRunPnl = (typeof d.paper_balance === 'number' && typeof d.total_super_balance === 'number')
+    ? (d.paper_balance - d.total_super_balance)
+    : 0;
+  const displayPnl = isLive ? Number(la.daily_realized_pnl ?? 0) : dryRunPnl;
+  const maxLossUsd = isLive
+    ? (la.max_daily_loss_usd > 0 ? la.max_daily_loss_usd : (displayWallet !== null ? displayWallet * 0.2 : null))
+    : (displayWallet !== null ? displayWallet * 0.2 : null);
+  const maxLossLabel = maxLossUsd !== null ? fmtUsd(maxLossUsd) : '20% wallet';
 
-  const dailyPnl = Number(la.daily_realized_pnl ?? 0);
   document.getElementById('live-summary').innerHTML = [
     kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
-    kvCard('Armed', la.armed ? 'ARMED (LIVE)' : 'DISARMED (DRY-RUN)', la.armed ? 'warn' : 'ok'),
+    kvCard('Armed', isLive ? 'ARMED (LIVE)' : 'DISARMED (DRY-RUN)', isLive ? 'warn' : 'ok'),
     kvCard('Circuit Breaker', la.circuit_breaker_tripped ? 'TRIPPED' : 'OK', la.circuit_breaker_tripped ? 'err' : 'ok'),
-    kvCard('Wallet Balance', typeof la.wallet_balance === 'number' ? fmtUsd(la.wallet_balance) : '--'),
+    kvCard(isLive ? 'Wallet Balance' : 'Dry-Run Wallet', displayWallet !== null ? fmtUsd(displayWallet) : '--'),
     kvCard('Leverage', typeof la.leverage === 'number' ? la.leverage + 'x' : '--'),
-    kvCard('Daily PnL / Max Loss', `${fmtUsd(dailyPnl)} / -${maxLossLabel} (20%)`, dailyPnl > 0 ? 'ok' : (dailyPnl < 0 ? 'err' : undefined)),
+    kvCard(isLive ? 'Daily PnL / Max Loss' : 'Dry-Run PnL / Max Loss', `${fmtUsd(displayPnl)} / -${maxLossLabel} (20%)`, displayPnl > 0 ? 'ok' : (displayPnl < 0 ? 'err' : undefined)),
   ].join('');
 
   // Live Exchange Position
