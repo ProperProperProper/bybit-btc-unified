@@ -1824,7 +1824,7 @@ async function loadLive() {
     kvCard('Circuit Breaker', la.circuit_breaker_tripped ? 'TRIPPED' : 'OK', la.circuit_breaker_tripped ? 'err' : 'ok'),
     kvCard(isLive ? 'Wallet Balance' : 'Dry-Run Wallet', displayWallet !== null ? fmtUsd(displayWallet) : '--'),
     kvCard('Leverage', typeof la.leverage === 'number' ? la.leverage + 'x' : '--'),
-    kvCard(isLive ? 'Daily PnL / Max Loss' : 'Dry-Run PnL / Max Loss', `${fmtUsd(displayPnl)} / -${maxLossLabel} (20%)`, displayPnl > 0 ? 'ok' : (displayPnl < 0 ? 'err' : undefined)),
+    kvCard(isLive ? 'Daily PnL' : 'Dry-Run PnL', fmtUsd(displayPnl), displayPnl > 0 ? 'ok' : (displayPnl < 0 ? 'err' : undefined)),
   ].join('');
 
   // Live Exchange Position
