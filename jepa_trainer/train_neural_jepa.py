@@ -883,7 +883,16 @@ def compute_fakeout_features_and_labels(
     if real_trades:
         bar_ts = [int(c[0]) for c in candles]
         step_sec = max(bar_ts[1] - bar_ts[0], 60) if len(bar_ts) >= 2 else 300
+        expected_interval_min = max(round(step_sec / 60.0), 1)
         for tr in real_trades:
+            snap = tr.get("strategy_snapshot") or {}
+            snap_interval = snap.get("interval")
+            if snap_interval is not None:
+                try:
+                    if int(snap_interval) != expected_interval_min:
+                        continue
+                except (TypeError, ValueError):
+                    pass
             entry_ts = _parse_trade_ts(tr.get("entry_time"))
             if entry_ts is None:
                 continue
@@ -955,7 +964,19 @@ def fit_calibrated_fakeout_head(
     tr_idx = idx[:split]
     va_idx = [i for i in idx[split:] if i > purge_cutoff]
     if len(va_idx) < 20:
-        va_idx = idx[split:]
+        return {
+            "enabled": False,
+            "threshold": 0.99,
+            "temperature": 1.0,
+            "weights": [0.0] * 10,
+            "bias": 0.0,
+            "mean": [0.0] * 10,
+            "std": [1.0] * 10,
+            "oos_precision": 0.0,
+            "oos_fpr": 0.0,
+            "oos_vetoes": 0,
+            "oos_samples": int(len(va_idx)),
+        }
     x_tr_raw = torch.tensor([feats[i] for i in tr_idx], dtype=torch.float32)
     y_tr_cpu = torch.tensor([labels[i] for i in tr_idx], dtype=torch.float32)
     x_va_raw = torch.tensor([feats[i] for i in va_idx], dtype=torch.float32)

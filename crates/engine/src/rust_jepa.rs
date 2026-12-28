@@ -135,26 +135,56 @@ struct CachedFakeoutModels {
 
 static FAKEOUT_CACHE: OnceLock<Mutex<CachedFakeoutModels>> = OnceLock::new();
 
+fn load_capability_models_from_candidates(
+    candidates: &[PathBuf],
+) -> Option<(
+    PathBuf,
+    SystemTime,
+    HashMap<String, TimeframeFakeoutModels>,
+    HashMap<String, TimeframeFastExitModels>,
+)> {
+    let mut ranked: Vec<(PathBuf, SystemTime)> = candidates
+        .iter()
+        .filter_map(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(|mtime| (p.clone(), mtime))
+        })
+        .collect();
+    // Sort newest mtime first (preserving candidate order on exact ties).
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
+    for (path, mtime) in ranked {
+        if let Ok(raw) = std::fs::read_to_string(&path)
+            && let Ok(parsed) = serde_json::from_str::<CapabilityFakeoutFile>(&raw)
+        {
+            return Some((path, mtime, parsed.fakeout_models, parsed.fast_exit_models));
+        }
+    }
+    None
+}
+
 fn load_cached_capability_models() -> (
     HashMap<String, TimeframeFakeoutModels>,
     HashMap<String, TimeframeFastExitModels>,
 ) {
-    let runtime_path = tr_data::runtime_dir().join("neural_jepa_capability.json");
-    let config_path = PathBuf::from("config/neural_jepa_capability.json");
-    let runtime_mtime = std::fs::metadata(&runtime_path).and_then(|m| m.modified()).ok();
-    let config_mtime = std::fs::metadata(&config_path).and_then(|m| m.modified()).ok();
-    let (path, mtime) = match (runtime_mtime, config_mtime) {
-        (Some(rm), Some(cm)) => {
-            if rm >= cm {
-                (runtime_path, Some(rm))
-            } else {
-                (config_path, Some(cm))
-            }
-        }
-        (Some(rm), None) => (runtime_path, Some(rm)),
-        (None, Some(cm)) => (config_path, Some(cm)),
-        (None, None) => return (HashMap::new(), HashMap::new()),
-    };
+    let candidates = [
+        tr_data::runtime_dir().join("neural_jepa_capability.json"),
+        PathBuf::from("config/neural_jepa_capability.json"),
+    ];
+    let mut ranked: Vec<(PathBuf, SystemTime)> = candidates
+        .iter()
+        .filter_map(|p| {
+            std::fs::metadata(p)
+                .and_then(|m| m.modified())
+                .ok()
+                .map(|mtime| (p.clone(), mtime))
+        })
+        .collect();
+    if ranked.is_empty() {
+        return (HashMap::new(), HashMap::new());
+    }
+    ranked.sort_by(|a, b| b.1.cmp(&a.1));
     let cache = FAKEOUT_CACHE.get_or_init(|| {
         Mutex::new(CachedFakeoutModels {
             path: None,
@@ -164,16 +194,17 @@ fn load_cached_capability_models() -> (
         })
     });
     let mut guard = cache.lock().unwrap_or_else(|e| e.into_inner());
-    if guard.path.as_ref() == Some(&path) && guard.mtime == mtime {
+    let (newest_path, newest_mtime) = &ranked[0];
+    if guard.path.as_ref() == Some(newest_path) && guard.mtime == Some(*newest_mtime) {
         return (guard.models.clone(), guard.fast_exit.clone());
     }
-    if let Ok(raw) = std::fs::read_to_string(&path)
-        && let Ok(parsed) = serde_json::from_str::<CapabilityFakeoutFile>(&raw)
+    if let Some((path, mtime, models, fast_exit)) =
+        load_capability_models_from_candidates(&candidates)
     {
         guard.path = Some(path);
-        guard.mtime = mtime;
-        guard.models = parsed.fakeout_models;
-        guard.fast_exit = parsed.fast_exit_models;
+        guard.mtime = Some(mtime);
+        guard.models = models;
+        guard.fast_exit = fast_exit;
     }
     (guard.models.clone(), guard.fast_exit.clone())
 }
@@ -1008,5 +1039,41 @@ mod tests {
                 "causal violation at bar {t}: mutating future bars changed past output"
             );
         }
+    }
+
+    #[test]
+    fn capability_loader_prefers_newer_mtime_and_falls_back_on_corrupt_json() {
+        let dir = std::env::temp_dir().join(format!(
+            "rust_jepa_cap_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let older = dir.join("older.json");
+        let newer = dir.join("newer.json");
+
+        let older_json = r#"{"fakeout_models":{"5m":{"long":{"enabled":true,"threshold":0.81},"short":{"enabled":false,"threshold":0.99}}},"fast_exit_models":{}}"#;
+        let newer_json = r#"{"fakeout_models":{"5m":{"long":{"enabled":true,"threshold":0.91},"short":{"enabled":false,"threshold":0.99}}},"fast_exit_models":{}}"#;
+
+        std::fs::write(&older, older_json).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&newer, newer_json).unwrap();
+
+        let (chosen, _, models, _) =
+            load_capability_models_from_candidates(&[older.clone(), newer.clone()]).unwrap();
+        assert_eq!(chosen, newer);
+        assert!((models["5m"].long.threshold - 0.91).abs() < 1e-9);
+
+        // Corrupt the newer file; loader must gracefully fall back to older valid file.
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        std::fs::write(&newer, "{corrupt json").unwrap();
+        let (fallback, _, fb_models, _) =
+            load_capability_models_from_candidates(&[older.clone(), newer.clone()]).unwrap();
+        assert_eq!(fallback, older);
+        assert!((fb_models["5m"].long.threshold - 0.81).abs() < 1e-9);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
