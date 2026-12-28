@@ -208,7 +208,8 @@ fn compute_live_target_qty(
         Some(wb) => {
             let lev = leverage
                 .filter(|l| l.is_finite() && *l > 0.0)
-                .unwrap_or(tr_data::ISOLATED_LEVERAGE as f64);
+                .unwrap_or(tr_data::ISOLATED_LEVERAGE as f64)
+                .min(tr_data::ISOLATED_LEVERAGE as f64);
             let desired_notional = wb * tr_data::EXECUTION_ALLOCATION * lev;
             desired_notional / ref_price
         }
@@ -554,11 +555,25 @@ async fn apply_live_protective_stops(
         return;
     }
     let scaled_tp = tr_engine::exits::scale_tp_value(tp_pct);
-    if let Err(err) = client
-        .set_live_protective_stops_armed(true, ref_price, sl_pct, scaled_tp, desired_is_long)
-        .await
-    {
-        let msg = err.to_string();
+    let mut last_err = None;
+    for attempt in 0..3u64 {
+        match client
+            .set_live_protective_stops_armed(true, ref_price, sl_pct, scaled_tp, desired_is_long)
+            .await
+        {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(err) => {
+                last_err = Some(err.to_string());
+                if attempt < 2 {
+                    tokio::time::sleep(Duration::from_millis(500 * (attempt + 1))).await;
+                }
+            }
+        }
+    }
+    if let Some(msg) = last_err {
         eprintln!("[live_bot PROTECTIVE_STOP ERROR] ({reason}): {msg}");
         append_audit_event(
             config_root,

@@ -305,7 +305,12 @@ async fn spawn_intracandle_stop_monitor(runner: PaperTradingRunner) {
                 continue;
             }
             println!("[intracandle-monitor] subscribed to Bybit tickers.BTCUSDT");
-            while let Some(Ok(text)) = ws.next().await {
+            loop {
+                let next_msg = tokio::time::timeout(Duration::from_secs(30), ws.next()).await;
+                let text = match next_msg {
+                    Ok(Some(Ok(t))) => t,
+                    _ => break,
+                };
                 let Ok(val) = serde_json::from_str::<serde_json::Value>(&text) else {
                     continue;
                 };

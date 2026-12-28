@@ -637,21 +637,25 @@ impl PaperTradingRunner {
                                         let _ = bot.run_discovery_scheduler(true).await;
                                     }
                                     BotCommand::ForceTick => {
-                                        // A failed forced tick must not advance the
-                                        // freshness cursor. Otherwise the UI can
-                                        // report fresh paper execution even though
-                                        // no execution evaluation completed.
-                                        match successful_tick_timestamp(bounded_tick(&mut bot).await.map(|_| ()), chrono::Utc::now().timestamp()) {
-                                            Some(timestamp) => {
-                                                tick_count += 1;
-                                                last_tick_ts = timestamp;
-                                            }
-                                            None => {
-                                                tracing::warn!("Forced paper tick failed or timed out; freshness timestamp unchanged");
-                                                if bot.research_inflight() {
-                                                    bot.record_research_failure("paper tick timed out or failed while research worker was active");
+                                        if !bot.running {
+                                            tracing::warn!("Ignored ForceTick while bot is stopped");
+                                        } else {
+                                            // A failed forced tick must not advance the
+                                            // freshness cursor. Otherwise the UI can
+                                            // report fresh paper execution even though
+                                            // no execution evaluation completed.
+                                            match successful_tick_timestamp(bounded_tick(&mut bot).await.map(|_| ()), chrono::Utc::now().timestamp()) {
+                                                Some(timestamp) => {
+                                                    tick_count += 1;
+                                                    last_tick_ts = timestamp;
                                                 }
-                                                bot.status_message = "PAPER PAUSED: tick failed or timed out; retrying".into();
+                                                None => {
+                                                    tracing::warn!("Forced paper tick failed or timed out; freshness timestamp unchanged");
+                                                    if bot.research_inflight() {
+                                                        bot.record_research_failure("paper tick timed out or failed while research worker was active");
+                                                    }
+                                                    bot.status_message = "PAPER PAUSED: tick failed or timed out; retrying".into();
+                                                }
                                             }
                                         }
                                     }
