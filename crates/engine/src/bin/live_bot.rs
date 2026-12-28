@@ -533,6 +533,7 @@ async fn apply_live_protective_stops(
     client: &BybitClient,
     armed: &Arc<AtomicBool>,
     cli_armed: bool,
+    live_state: &Arc<RwLock<LiveAccountState>>,
     snap: &tr_engine::BotSnapshot,
     ref_price: f64,
     desired_is_long: bool,
@@ -574,7 +575,15 @@ async fn apply_live_protective_stops(
         }
     }
     if let Some(msg) = last_err {
-        eprintln!("[live_bot PROTECTIVE_STOP ERROR] ({reason}): {msg}");
+        // Fail-safe: disarm new entries (reduce_only closes remain permitted) and
+        // surface the unprotected-position error on live_state for dashboard/status visibility.
+        armed.store(false, Ordering::SeqCst);
+        let err_summary = format!("PROTECTIVE_STOP_ERROR ({reason}): {msg}");
+        if let Ok(mut st) = live_state.write() {
+            st.armed = false;
+            st.last_error = Some(err_summary);
+        }
+        eprintln!("[live_bot PROTECTIVE_STOP ERROR] ({reason}): {msg} — disarmed new entries");
         append_audit_event(
             config_root,
             "PROTECTIVE_STOP_ERROR",
@@ -584,6 +593,7 @@ async fn apply_live_protective_stops(
                 "stop_loss_pct": sl_pct,
                 "take_profit_pct": scaled_tp,
                 "is_long": desired_is_long,
+                "disarmed": true,
                 "error": msg,
             }),
         );
@@ -1015,6 +1025,7 @@ async fn sync_and_reconcile_once(
                         client,
                         armed,
                         cli_armed,
+                        live_state,
                         &snap,
                         ref_price,
                         want_long,
@@ -1224,6 +1235,7 @@ async fn sync_and_reconcile_once(
                             client,
                             armed,
                             cli_armed,
+                            live_state,
                             &snap,
                             ref_price,
                             want_long,
@@ -1401,6 +1413,7 @@ async fn sync_and_reconcile_once(
                                             client,
                                             armed,
                                             cli_armed,
+                                            live_state,
                                             &snap,
                                             ref_price,
                                             want_long,

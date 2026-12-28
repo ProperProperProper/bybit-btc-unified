@@ -171,8 +171,9 @@ fn open_param_db(root: &Path) -> Result<rusqlite::Connection> {
     Ok(conn)
 }
 
-/// Loads the long-only winner. The tuple return is retained for old callers;
-/// both values are the persisted long parameters and no short row is read.
+/// Loads the promoted combined LONG + SHORT winner for the given symbol and
+/// interval. Both tuple elements carry the combined strategy parameters for
+/// caller compatibility.
 pub fn load_unified_promoted_params(
     root: &Path,
     symbol: &str,
@@ -182,13 +183,12 @@ pub fn load_unified_promoted_params(
     (stored_interval == normalize_strategy_interval(interval)).then_some((long, short))
 }
 
-/// Loads the newest long-only winner for the symbol. The compatibility tuple
-/// repeats the long parameters; no short parameters are persisted or loaded.
+/// Loads the newest promoted combined LONG + SHORT winner for the symbol.
 ///
-/// This is intentionally not interval-selected: the latest persisted winner
-/// is the source of truth for paper trading.  Incomplete or invalid batches
-/// are skipped so a transient/legacy row can never activate a one-sided
-/// strategy.
+/// This is intentionally not interval-selected: the latest persisted combined
+/// winner (`direction = 'Combined'`) is the source of truth for paper and live
+/// trading. Incomplete or invalid batches are skipped so a transient/legacy row
+/// can never activate a one-sided strategy.
 pub fn load_latest_unified_promoted_with_created_at(
     root: &Path,
     symbol: &str,

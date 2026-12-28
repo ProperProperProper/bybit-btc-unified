@@ -5138,6 +5138,92 @@ mod tests {
     }
 
     #[test]
+    fn smart_breakeven_short_latches_under_atr_expansion_and_exits_profitably() {
+        #[allow(clippy::field_reassign_with_default)]
+        let mut params = AlternativeGridParams::default();
+        params.direction = TradeDirection::Short;
+        params.entries = vec![AlternativeEntry::Breakout {
+            lookback: 5,
+            buffer_pct: 0.0,
+        }];
+        params.construction = GridConstruction::Percentage { spacing_pct: 0.09 };
+        params.levels = 1;
+        params.exits = canonical_exit_stack(&[GridExitFamily::SmartBreakeven {
+            atr_period: 3,
+            arm_atr_multiple: 2.0,
+            lock_atr_multiple: 0.5,
+        }]);
+        params.validate().unwrap();
+
+        // Mirror of the long test on the SHORT side:
+        // flat base around 100.0 (ATR ~ 2.0), breakdown at bar 5 -> short entry at bar 6 open=97.5,
+        // bar 7 small bounce (not armed yet), bar 8 sharp selloff to 90.0 (expands ATR and latches
+        // smart_breakeven_armed at bar close), bar 9 bounce triggers SMART_BREAKEVEN, bar 10 executes.
+        let mut bars = Vec::new();
+        let prices = [
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 101.0, 99.0, 100.0),
+            (100.0, 100.5, 97.0, 97.5),  // breakdown signal (short)
+            (97.5, 98.0, 96.5, 97.0),    // short entry at open=97.5; peak_close=97.0
+            (97.0, 97.6, 96.8, 97.3),    // small bounce before arming, must NOT arm/exit yet
+            (97.3, 97.3, 89.5, 90.0),    // sharp drop latches SmartBreakeven at bar close
+            (90.0, 97.4, 90.0, 97.0),    // high >= breakeven_stop -> triggers SMART_BREAKEVEN
+            (96.0, 96.5, 95.5, 96.0),    // next bar open=96.0 executes PendingAction::Full
+            (96.0, 96.5, 95.0, 95.5),
+        ];
+        for (i, &(o, h, l, c)) in prices.iter().enumerate() {
+            bars.push(Bar {
+                ts: (i as i64 + 1) * 30 * 60,
+                open: o,
+                high: h,
+                low: l,
+                close: c,
+                volume: 1_000.0,
+            });
+        }
+
+        let slippage_bps = 5.0;
+        let fee_rate = 0.001;
+        let slip = slippage_bps / 10_000.0;
+        let result = run_alternative_grid_backtest(
+            "BTCUSDT",
+            30,
+            &bars,
+            params,
+            10_000.0,
+            0.5,
+            slippage_bps,
+            fee_rate,
+        )
+        .unwrap();
+
+        let exit_trade = result
+            .trades
+            .iter()
+            .find(|t| t.reason == "SMART_BREAKEVEN")
+            .unwrap_or_else(|| {
+                panic!(
+                    "expected SHORT SMART_BREAKEVEN exit, got trades: {:?}",
+                    result.trades
+                )
+            });
+        assert!(
+            exit_trade.exit_price < exit_trade.entry_price * (1.0 - 2.0 * fee_rate - 2.0 * slip),
+            "short exit_price {} should be below entry_price {} minus round-trip costs",
+            exit_trade.exit_price,
+            exit_trade.entry_price
+        );
+        assert!(
+            exit_trade.net_pnl > 0.0,
+            "SHORT SmartBreakeven exit should have positive net PnL, got {}",
+            exit_trade.net_pnl
+        );
+    }
+
+    #[test]
     fn new_causal_entry_variants_validate_and_evaluate_without_panics() {
         let new_entries = [
             AlternativeEntry::RsiPullback {
