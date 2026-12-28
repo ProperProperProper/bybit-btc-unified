@@ -383,6 +383,27 @@ fn should_block_opening_playbook_stand_down(
     }
 }
 
+/// Defense-in-depth calibrated JEPA fakeout gate for `live_bot`: returns
+/// `Some(prob)` when an opening/flip-open/scale-in order (`!reduce_only`)
+/// must be blocked because the calibrated JEPA fakeout head vetoed that
+/// direction. Reduce-only closes are NEVER blocked.
+fn should_block_opening_fakeout(
+    reduce_only: bool,
+    is_buy: bool,
+    snap: &tr_engine::BotSnapshot,
+) -> Option<f64> {
+    if reduce_only {
+        return None;
+    }
+    let jr = snap.jepa_regime.as_ref()?;
+    let (veto, prob) = if is_buy {
+        (jr.fakeout_veto_long, jr.fakeout_prob_long)
+    } else {
+        (jr.fakeout_veto_short, jr.fakeout_prob_short)
+    };
+    veto.then_some(prob)
+}
+
 fn desired_position_from_snapshot(snap: &tr_engine::BotSnapshot) -> Result<Option<(bool, f64, f64)>, String> {
     let Some(pos) = snap.positions.get(BYBIT_SYMBOL).filter(|p| p.qty > 0.0) else {
         return Ok(None);
@@ -1031,6 +1052,20 @@ async fn sync_and_reconcile_once(
                 );
                 return;
             }
+            if let Some(prob) = should_block_opening_fakeout(false, want_long, &snap) {
+                eprintln!("[live_bot BLOCKED_JEPA_FAKEOUT] Refused STRATEGY_ENTRY (fakeout_prob={prob:.3})");
+                append_audit_event(
+                    config_root,
+                    "BLOCKED_JEPA_FAKEOUT",
+                    serde_json::json!({
+                        "reason": "STRATEGY_ENTRY",
+                        "want_qty": want_qty,
+                        "want_long": want_long,
+                        "fakeout_prob": prob,
+                    }),
+                );
+                return;
+            }
             let target_qty = compute_live_target_qty(
                 wallet_balance,
                 leverage,
@@ -1242,6 +1277,20 @@ async fn sync_and_reconcile_once(
                     );
                     return;
                 }
+                if let Some(prob) = should_block_opening_fakeout(false, want_long, &snap) {
+                    eprintln!("[live_bot BLOCKED_JEPA_FAKEOUT] Refused STRATEGY_FLIP_OPEN (fakeout_prob={prob:.3})");
+                    append_audit_event(
+                        config_root,
+                        "BLOCKED_JEPA_FAKEOUT",
+                        serde_json::json!({
+                            "reason": "STRATEGY_FLIP_OPEN",
+                            "want_qty": want_qty,
+                            "want_long": want_long,
+                            "fakeout_prob": prob,
+                        }),
+                    );
+                    return;
+                }
                 let target_qty = compute_live_target_qty(
                     flip_wallet_balance,
                     leverage,
@@ -1424,6 +1473,19 @@ async fn sync_and_reconcile_once(
                                     "reason": "STRATEGY_SCALE_IN",
                                     "delta_btc": (delta_lots as f64) / 1000.0,
                                     "jepa_regime": regime,
+                                }),
+                            );
+                            false
+                        } else if let Some(prob) = should_block_opening_fakeout(false, want_long, &snap) {
+                            eprintln!("[live_bot BLOCKED_JEPA_FAKEOUT] Refused STRATEGY_SCALE_IN (fakeout_prob={prob:.3})");
+                            append_audit_event(
+                                config_root,
+                                "BLOCKED_JEPA_FAKEOUT",
+                                serde_json::json!({
+                                    "reason": "STRATEGY_SCALE_IN",
+                                    "delta_btc": (delta_lots as f64) / 1000.0,
+                                    "want_long": want_long,
+                                    "fakeout_prob": prob,
                                 }),
                             );
                             false
@@ -2285,6 +2347,21 @@ mod tests {
             should_block_opening_playbook_stand_down(true, &snap, Some(&wildcard_playbook)),
             None
         );
+    }
+
+    #[test]
+    fn live_bot_fakeout_gate_blocks_only_matching_opening_direction() {
+        let mut snap = make_snapshot_with_position(TradeDirection::Long, 0.01);
+        snap.jepa_regime = Some(tr_engine::jepa_regime::JepaRegimeSnapshot {
+            fakeout_prob_long: 0.88,
+            fakeout_prob_short: 0.22,
+            fakeout_veto_long: true,
+            fakeout_veto_short: false,
+            ..Default::default()
+        });
+        assert_eq!(should_block_opening_fakeout(false, true, &snap), Some(0.88));
+        assert_eq!(should_block_opening_fakeout(false, false, &snap), None);
+        assert_eq!(should_block_opening_fakeout(true, true, &snap), None);
     }
 
     #[test]

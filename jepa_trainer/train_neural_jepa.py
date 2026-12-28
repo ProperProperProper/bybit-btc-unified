@@ -26,8 +26,10 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import sqlite3
 import sys
+import tempfile
 import time
 import urllib.request
 from pathlib import Path
@@ -61,6 +63,42 @@ def sha256_file(path: Path) -> str:
 
 def _quote_ident(name: str) -> str:
     return '"' + name.replace('"', '""') + '"'
+
+
+def _atomic_write_text(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.tmp.", dir=str(path.parent)
+    )
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _atomic_torch_save(obj: object, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(
+        prefix=f".{path.name}.tmp.", dir=str(path.parent)
+    )
+    os.close(fd)
+    try:
+        torch.save(obj, tmp_name)
+        os.replace(tmp_name, path)
+    except Exception:
+        try:
+            os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
 
 
 def load_candles_from_sqlite(
@@ -114,10 +152,13 @@ def load_candles_from_sqlite(
                 params,
             ).fetchall()
             if rows:
-                return [
-                    (int(ts), float(o), float(h), float(l), float(c), float(v))
-                    for ts, o, h, l, c, v in rows
-                ]
+                out: list[tuple[int, float, float, float, float, float]] = []
+                for ts, o, h, l, c, v in rows:
+                    ts_i = int(ts)
+                    if ts_i > 10**12:
+                        ts_i //= 1000
+                    out.append((ts_i, float(o), float(h), float(l), float(c), float(v)))
+                return out
     return []
 
 
@@ -1081,6 +1122,7 @@ def _fit_single_fast_exit_mlp(
     sign = -1.0 if is_short else 1.0
     xs: list[list[float]] = []
     ys: list[float] = []
+    sample_bar_idx: list[int] = []
 
     for t in range(20, n - 12):
         a = atr[t]
@@ -1135,15 +1177,20 @@ def _fit_single_fast_exit_mlp(
                 ]
             )
             ys.append(outcome)
+            sample_bar_idx.append(t)
 
     if len(xs) < 80:
         return empty
 
     split = int(len(xs) * 0.70)
+    purge_cutoff = sample_bar_idx[split - 1] + 11 if split > 0 else 0
+    va_indices = [j for j in range(split, len(xs)) if sample_bar_idx[j] > purge_cutoff]
+    if len(va_indices) < 20:
+        return empty
     x_tr_raw = torch.tensor(xs[:split], dtype=torch.float32)
     y_tr_cpu = torch.tensor(ys[:split], dtype=torch.float32)
-    x_va_raw = torch.tensor(xs[split:], dtype=torch.float32)
-    y_va_cpu = torch.tensor(ys[split:], dtype=torch.float32)
+    x_va_raw = torch.tensor([xs[j] for j in va_indices], dtype=torch.float32)
+    y_va_cpu = torch.tensor([ys[j] for j in va_indices], dtype=torch.float32)
 
     mean_t = x_tr_raw.mean(dim=0)
     std_t = x_tr_raw.std(dim=0, unbiased=False)
@@ -1573,11 +1620,11 @@ def main() -> int:
         {k: v.to(device) for k, v in best_state["context_encoder"].items()}
     )
 
-    # Save checkpoints to both repo config and runtime Application Support dir
+    # Save checkpoints atomically to both repo config and runtime Application Support dir
     repo_ckpt_path = args.repo_config_dir / "neural_jepa.pt"
     runtime_ckpt_path = args.out_dir / "jepa_checkpoint.pt"
-    torch.save(best_state, repo_ckpt_path)
-    torch.save(best_state, runtime_ckpt_path)
+    _atomic_torch_save(best_state, repo_ckpt_path)
+    _atomic_torch_save(best_state, runtime_ckpt_path)
 
     # Inference on latest window for each trained timeframe
     context_enc.eval()
@@ -1698,8 +1745,8 @@ def main() -> int:
     payload_text = json.dumps(record, indent=2) + "\n"
     runtime_out_path = args.out_dir / "neural_jepa_capability.json"
     repo_out_path = args.repo_config_dir / "neural_jepa_capability.json"
-    runtime_out_path.write_text(payload_text, encoding="utf-8")
-    repo_out_path.write_text(payload_text, encoding="utf-8")
+    _atomic_write_text(runtime_out_path, payload_text)
+    _atomic_write_text(repo_out_path, payload_text)
 
     print(
         f"Wrote {repo_out_path} and {runtime_out_path} "

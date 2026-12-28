@@ -139,14 +139,22 @@ fn load_cached_capability_models() -> (
     HashMap<String, TimeframeFakeoutModels>,
     HashMap<String, TimeframeFastExitModels>,
 ) {
-    let candidates = [
-        tr_data::runtime_dir().join("neural_jepa_capability.json"),
-        PathBuf::from("config/neural_jepa_capability.json"),
-    ];
-    let Some(path) = candidates.into_iter().find(|p| p.exists()) else {
-        return (HashMap::new(), HashMap::new());
+    let runtime_path = tr_data::runtime_dir().join("neural_jepa_capability.json");
+    let config_path = PathBuf::from("config/neural_jepa_capability.json");
+    let runtime_mtime = std::fs::metadata(&runtime_path).and_then(|m| m.modified()).ok();
+    let config_mtime = std::fs::metadata(&config_path).and_then(|m| m.modified()).ok();
+    let (path, mtime) = match (runtime_mtime, config_mtime) {
+        (Some(rm), Some(cm)) => {
+            if rm >= cm {
+                (runtime_path, Some(rm))
+            } else {
+                (config_path, Some(cm))
+            }
+        }
+        (Some(rm), None) => (runtime_path, Some(rm)),
+        (None, Some(cm)) => (config_path, Some(cm)),
+        (None, None) => return (HashMap::new(), HashMap::new()),
     };
-    let mtime = std::fs::metadata(&path).and_then(|m| m.modified()).ok();
     let cache = FAKEOUT_CACHE.get_or_init(|| {
         Mutex::new(CachedFakeoutModels {
             path: None,
