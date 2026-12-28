@@ -588,17 +588,28 @@ fn build_playbook_from_tags(
     let mut gross_loss = 0.0f64;
     let mut regimes_set: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
 
+    let mut last_entry_ts: Option<i64> = None;
     let mut primary_intervals: Vec<(i64, i64)> = Vec::new();
     let mut accepted_routed: Vec<(i64, i64, f64, bool, String)> = Vec::new();
     for (et, xt, pnl, is_short, reg_label) in routed_trades {
-        if !pnl.is_finite()
-            || last_exit_ts.is_some_and(|lx| et < lx.saturating_add(cooldown_secs))
-        {
+        if !pnl.is_finite() {
+            continue;
+        }
+        let same_campaign = last_entry_ts == Some(et);
+        if !same_campaign && last_exit_ts.is_some_and(|lx| et < lx.saturating_add(cooldown_secs)) {
             continue;
         }
         let exit_ts = xt.max(et);
-        last_exit_ts = Some(exit_ts);
-        primary_intervals.push((et, exit_ts));
+        last_entry_ts = Some(et);
+        if same_campaign {
+            last_exit_ts = Some(last_exit_ts.unwrap_or(exit_ts).max(exit_ts));
+            if let Some(last_iv) = primary_intervals.last_mut() {
+                last_iv.1 = last_iv.1.max(exit_ts);
+            }
+        } else {
+            last_exit_ts = Some(exit_ts);
+            primary_intervals.push((et, exit_ts));
+        }
         accepted_routed.push((et, xt, pnl, is_short, reg_label));
     }
 
@@ -752,14 +763,25 @@ fn build_playbook_from_tags(
     // Merge primary + complementary non-overlapping trades chronologically for causal replay.
     accepted_routed.extend(comp_trades_to_merge);
     accepted_routed.sort_by_key(|t| (t.0, t.1));
+    let mut replay_last_entry: Option<i64> = None;
     let mut replay_last_exit: Option<i64> = None;
     for (et, xt, pnl, is_short, reg_label) in accepted_routed {
-        if !pnl.is_finite()
-            || replay_last_exit.is_some_and(|lx| et < lx.saturating_add(cooldown_secs))
+        if !pnl.is_finite() {
+            continue;
+        }
+        let same_campaign = replay_last_entry == Some(et);
+        if !same_campaign
+            && replay_last_exit.is_some_and(|lx| et < lx.saturating_add(cooldown_secs))
         {
             continue;
         }
-        replay_last_exit = Some(xt.max(et));
+        let exit_ts = xt.max(et);
+        replay_last_entry = Some(et);
+        replay_last_exit = Some(if same_campaign {
+            replay_last_exit.unwrap_or(exit_ts).max(exit_ts)
+        } else {
+            exit_ts
+        });
         trade_count += 1;
         if is_short {
             short_trades += 1;

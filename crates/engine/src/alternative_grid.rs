@@ -2395,7 +2395,12 @@ fn record_exit(
         exit_fee,
         leverage,
     );
-    *cash += released + gross - exit_fee;
+    let proceeds = released + gross - exit_fee;
+    *cash += if reason == "LIQUIDATION" {
+        proceeds.max(0.0)
+    } else {
+        proceeds
+    };
     trades.push(Trade {
         entry_time: open.entry_ts.to_string(),
         exit_time: ts.to_string(),
