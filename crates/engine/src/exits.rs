@@ -58,7 +58,7 @@ impl PaperOrderEngine {
         let id = |kind: &str| format!("PAPER-{kind}-{symbol}-{ts}");
         let stop_id = id("STOP");
         let tp_id = id("TP1");
-        let target_qty = (qty / QTY_STEP).floor() * QTY_STEP;
+        let target_qty = ((qty / QTY_STEP) + 1e-9).floor() * QTY_STEP;
         self.orders = vec![
             PaperOrder {
                 order_id: stop_id.clone(),
@@ -151,7 +151,7 @@ impl PaperOrderEngine {
         let tp_id = id("TP1");
         // The canonical bracket is always all-in/all-out. Quantity thresholds
         // only validate exchange lot sizing; they never create a runner leg.
-        let tp_qty = (qty / QTY_STEP).floor() * QTY_STEP;
+        let tp_qty = ((qty / QTY_STEP) + 1e-9).floor() * QTY_STEP;
         let stop = tick(match direction {
             TradeDirection::Long | TradeDirection::Combined => entry - 1.5 * atr,
             TradeDirection::Short => entry + 1.5 * atr,

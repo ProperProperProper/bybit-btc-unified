@@ -731,7 +731,9 @@ async fn sync_and_reconcile_once(
         resolve_effective_max_daily_loss_usd(max_daily_loss_usd, wallet_balance);
 
     let is_armed_now = armed.load(Ordering::SeqCst);
-    let mut circuit_tripped = false;
+    let mut circuit_tripped = live_state
+        .read()
+        .is_ok_and(|st| st.circuit_breaker_tripped);
     if let Some(dpnl) = daily_pnl_opt {
         if is_armed_now
             && effective_max_daily_loss_usd.is_finite()
@@ -884,6 +886,22 @@ async fn sync_and_reconcile_once(
                         "want_qty": want_qty,
                     }),
                 );
+                return;
+            }
+            let cur_entry_time = snap
+                .positions
+                .get(tr_data::BYBIT_SYMBOL)
+                .map(|p| p.entry_time.as_str())
+                .unwrap_or("");
+            if !cur_entry_time.is_empty()
+                && last_strategy_qty
+                    .read()
+                    .ok()
+                    .and_then(|g| g.clone())
+                    .is_some_and(|(et, _)| et == cur_entry_time)
+            {
+                // Exchange-side SL/TP already closed this exact entry_time on Bybit;
+                // do not re-open it while waiting for the shadow paper runner to flatten.
                 return;
             }
             if should_block_opening_short(want_long, false, &snap) {
