@@ -1834,8 +1834,9 @@ async function loadLive() {
     kvCard('Circuit Breaker', la.circuit_breaker_tripped ? 'TRIPPED' : 'OK', la.circuit_breaker_tripped ? 'err' : 'ok'),
     kvCard(isLive ? 'Wallet Balance' : 'Dry-Run Wallet', displayWallet !== null ? fmtUsd(displayWallet) : '--'),
     kvCard('Leverage', typeof la.leverage === 'number' ? la.leverage + 'x' : '--'),
-    kvCard(isLive ? 'Cumulative PnL' : 'Dry-Run Cumul. PnL', pnlDisplayText, displayPnl > 0 ? 'ok' : (displayPnl < 0 ? 'err' : undefined)),
-    `<div class="kv"><div class="kv-label">CumP / CumL</div><div class="kv-val"><span class="badge ok">${escapeHtml(fmtUsd(liveCumP))}</span> <span class="badge err">${escapeHtml(fmtUsd(liveCumL))}</span></div></div>`,
+    isLive
+      ? kvCard('Live Daily PnL', pnlDisplayText, displayPnl > 0 ? 'ok' : (displayPnl < 0 ? 'err' : undefined))
+      : `<div class="kv"><div class="kv-label">Dry-Run CumP / CumL</div><div class="kv-val"><span class="badge ok">${escapeHtml(fmtUsd(liveCumP))}</span> <span class="badge err">${escapeHtml(fmtUsd(liveCumL))}</span></div></div>`,
   ].join('');
 
   // Live Exchange Position
