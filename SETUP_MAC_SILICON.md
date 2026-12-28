@@ -6,7 +6,7 @@ This guide reproduces the exact 24/7 Apple Silicon (`arm64`) setup used to run t
 - **`paper_bot` (`:8787`)** — Always-combined `LONG + SHORT`, zero-BBO paper trader
 - **`live_bot` (`:8789`)** — Fail-closed Bybit v5 live runner (**disarmed dry-run by default** unless `--arm-live` is passed)
 - **`portal_server` (`:8780`)** — Unified web dashboard & SSE reverse-proxy
-- **`jepa-trainer`** — Daily Apple Silicon MPS PyTorch `DeepTemporalTransformerJEPA v2` trainer (`StartInterval: 86400`)
+- **`jepa-trainer`** — Apple Silicon MPS PyTorch `DeepTemporalTransformerJEPA v2` trainer (every 90 minutes, `StartInterval: 5400`)
 
 ---
 
@@ -187,7 +187,7 @@ cat > "$LA_DIR/com.bybit.unified.portal.plist" <<EOF
 </plist>
 EOF
 
-# 5. Daily Neural JEPA MPS Trainer (every 24h)
+# 5. Neural JEPA MPS Trainer (every 90 minutes)
 cat > "$LA_DIR/com.bybit.unified.jepa-trainer.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -201,7 +201,7 @@ cat > "$LA_DIR/com.bybit.unified.jepa-trainer.plist" <<EOF
   </array>
   <key>WorkingDirectory</key><string>${REPO_DIR}</string>
   <key>RunAtLoad</key><false/>
-  <key>StartInterval</key><integer>86400</integer>
+  <key>StartInterval</key><integer>5400</integer>
   <key>StandardOutPath</key><string>${LOG_DIR}/jepa-trainer.out.log</string>
   <key>StandardErrorPath</key><string>${LOG_DIR}/jepa-trainer.err.log</string>
 </dict>
