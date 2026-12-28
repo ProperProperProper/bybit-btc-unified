@@ -1729,7 +1729,7 @@ fn run_replay_core(
                         .unwrap_or(0.0);
                     if is_short {
                         if prior_atr <= 0.0
-                            || open.peak_close > open.entry_price - arm_atr_multiple * prior_atr
+                            || prior_peak > open.entry_price - arm_atr_multiple * prior_atr
                         {
                             return false;
                         }
@@ -1739,7 +1739,7 @@ fn run_replay_core(
                         candles[i].high >= breakeven_stop || candles[i].close >= breakeven_stop
                     } else {
                         if prior_atr <= 0.0
-                            || open.peak_close < open.entry_price + arm_atr_multiple * prior_atr
+                            || prior_peak < open.entry_price + arm_atr_multiple * prior_atr
                         {
                             return false;
                         }
