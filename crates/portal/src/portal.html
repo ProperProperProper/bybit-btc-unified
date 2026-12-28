@@ -1870,7 +1870,7 @@ async function loadLive() {
       <th>Time</th><th>Side</th><th class="num">Qty</th><th>Mode</th><th>Status</th><th>Detail</th>
     </tr></thead><tbody>`;
     for (const o of recent) {
-      const dt = o.ts ? new Date(o.ts * 1000).toISOString().replace('T', ' ').slice(11, 19) + 'Z' : '--';
+      const dt = fmtTs(o.ts);
       html += `<tr>
         <td>${dt}</td>
         <td>${escapeHtml(o.side || '--')}${o.reduce_only ? ' (RO)' : ''}</td>

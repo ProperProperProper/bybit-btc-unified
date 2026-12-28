@@ -910,7 +910,11 @@ def fit_calibrated_fakeout_head(
         }
 
     split = int(len(idx) * 0.70)
-    tr_idx, va_idx = idx[:split], idx[split:]
+    purge_cutoff = idx[split - 1] + 6 if split > 0 else 0
+    tr_idx = idx[:split]
+    va_idx = [i for i in idx[split:] if i > purge_cutoff]
+    if len(va_idx) < 20:
+        va_idx = idx[split:]
     x_tr_raw = torch.tensor([feats[i] for i in tr_idx], dtype=torch.float32)
     y_tr_cpu = torch.tensor([labels[i] for i in tr_idx], dtype=torch.float32)
     x_va_raw = torch.tensor([feats[i] for i in va_idx], dtype=torch.float32)

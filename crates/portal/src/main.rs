@@ -543,7 +543,25 @@ async fn proxy_request(
                 .and_then(|v| v.to_str().ok())
                 .unwrap_or("application/json")
                 .to_string();
-            let bytes = resp.bytes().await.unwrap_or_default();
+            let bytes = match resp.bytes().await {
+                Ok(b) => b,
+                Err(err) => {
+                    let body = serde_json::json!({
+                        "error": "upstream_body_read_failed",
+                        "detail": err.to_string(),
+                    })
+                    .to_string();
+                    return write_response(
+                        stream,
+                        502,
+                        "Bad Gateway",
+                        "application/json",
+                        body.as_bytes(),
+                        cors_origin,
+                    )
+                    .await;
+                }
+            };
             write_response(stream, code, reason, &content_type, &bytes, cors_origin).await?;
         }
         Err(err) => {

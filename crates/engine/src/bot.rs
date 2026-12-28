@@ -3261,8 +3261,14 @@ impl PaperTradingBot {
             } else {
                 None
             };
-            if let Some(winner) = backtester_winner.as_ref() {
+            if self.active_alternative_params.is_none()
+                && let Some(winner) = backtester_winner.as_ref()
+            {
+                let prev_interval = self.active_interval;
                 self.active_interval = normalize_strategy_interval(winner.interval);
+                if self.active_interval != prev_interval {
+                    self.candle_history.remove(&self.active_symbol);
+                }
                 self.active_params = winner.params.clone();
                 self.active_alternative_params =
                     Self::normalize_alt_allocation(winner.alternative_params.clone());

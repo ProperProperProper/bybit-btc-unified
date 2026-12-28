@@ -71,7 +71,7 @@ impl BarCache {
         let mut valid: Vec<Bar> = bars
             .iter()
             .copied()
-            .filter(|b| b.ts >= cutoff && b.ts + step <= now && b.ts % step == 0)
+            .filter(|b| b.ts >= cutoff && b.ts + step <= now + 2 && b.ts % step == 0)
             .collect();
         valid.sort_by_key(|b| b.ts);
         let mut deduped: Vec<Bar> = Vec::with_capacity(valid.len());
