@@ -218,7 +218,9 @@ fn save_persisted_state(
         timeframe_comparison: timeframe_comparison.to_vec(),
     };
     if let Ok(json) = serde_json::to_string(&payload) {
-        if let Err(e) = std::fs::write(&path, json) {
+        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, &path)) {
+            let _ = std::fs::remove_file(&tmp);
             eprintln!("warning: failed to persist backtest state: {e}");
         }
     }

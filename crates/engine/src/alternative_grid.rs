@@ -5640,6 +5640,13 @@ mod short_trading_tests {
         assert_eq!(result.trades.len(), 1);
         assert_eq!(result.trades[0].reason, "LIQUIDATION");
         assert!(result.trades[0].net_pnl < 0.0);
+        // Isolated-margin liquidation clamps proceeds at 0; recorded net_pnl must match equity delta.
+        let sum_net_pnl: f64 = result.trades.iter().map(|t| t.net_pnl).sum();
+        let equity_delta = 1_000.0 * result.total_return_pct / 100.0;
+        assert!(
+            (sum_net_pnl - equity_delta).abs() < 1e-6,
+            "sum(trade.net_pnl) ({sum_net_pnl}) must match final_equity - initial_capital ({equity_delta})"
+        );
     }
 
     #[test]

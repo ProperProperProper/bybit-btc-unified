@@ -376,13 +376,17 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
         config_hash: result_metadata(res).1,
         recorded_at: chrono::Utc::now().timestamp(),
     };
-    std::fs::write(
-        dir.join("backtest_stats.json"),
-        serde_json::to_string_pretty(&rec)?,
-    )?;
-    std::fs::write(
-        dir.join("backtest_result_metadata.json"),
-        serde_json::json!({
+    let stats_dest = dir.join("backtest_stats.json");
+    let stats_tmp = stats_dest.with_extension(format!("json.tmp.{}", std::process::id()));
+    if let Err(e) = std::fs::write(&stats_tmp, serde_json::to_string_pretty(&rec)?)
+        .and_then(|_| std::fs::rename(&stats_tmp, &stats_dest))
+    {
+        let _ = std::fs::remove_file(&stats_tmp);
+        return Err(e.into());
+    }
+    let meta_dest = dir.join("backtest_result_metadata.json");
+    let meta_tmp = meta_dest.with_extension(format!("json.tmp.{}", std::process::id()));
+    let meta_json = serde_json::to_string_pretty(&serde_json::json!({
             "symbol": symbol,
             "interval": res.interval,
             "campaign_count": res.entry_campaign_count(),
@@ -393,9 +397,13 @@ pub fn save_backtest_stats(root: &Path, symbol: &str, res: &BacktestResult) -> R
             "build_hash": rec.build_hash,
             "config_hash": rec.config_hash,
             "recorded_at": rec.recorded_at,
-        })
-        .to_string(),
-    )?;
+        }))?;
+    if let Err(e) = std::fs::write(&meta_tmp, meta_json)
+        .and_then(|_| std::fs::rename(&meta_tmp, &meta_dest))
+    {
+        let _ = std::fs::remove_file(&meta_tmp);
+        return Err(e.into());
+    }
     let conn = open_param_db(root)?;
     conn.execute(
         "INSERT INTO best_interval_evidence(symbol,interval,return_pct,win_rate,profit_factor,total_trades,updated_at)

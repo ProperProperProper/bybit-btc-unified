@@ -877,7 +877,12 @@ pub fn save_jepa_regime_playbook(
     }
     let json = serde_json::to_string_pretty(playbook)
         .map_err(|e| format!("serialize playbook failed: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("write playbook failed: {e}"))
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    if let Err(e) = fs::write(&tmp, &json).and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write playbook failed: {e}"));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1094,5 +1099,46 @@ mod tests {
         // Only tr1 (10.0) and tr3 (15.0) should be accepted; tr2 (12.0) violates the 3-candle cooldown.
         assert_eq!(rsb.trade_count, 2);
         assert!((rsb.net_pnl - 25.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn missed_opportunity_dominant_regime_tie_break_is_deterministic() {
+        let interval_min = 15usize;
+        let bar_sec = (interval_min as i64) * 60;
+        let t0 = 1_700_000_400i64;
+        // Warmup bars + 30 idle bars: 15 TrendingUp + 15 TrendingDown (exact tie), swing >= 1%.
+        let warmup = crate::staged_research::STAGED_RESEARCH_WARMUP_START;
+        let total = warmup + 30;
+        let mut tags = Vec::with_capacity(total);
+        let mut candles = Vec::with_capacity(total);
+        for k in 0..total {
+            let ts = t0 + (k as i64) * bar_sec;
+            let reg = if k < warmup + 15 {
+                JepaRegime::TrendingUp
+            } else {
+                JepaRegime::TrendingDown
+            };
+            tags.push(make_tag(ts, reg));
+            let px = 100.0 + ((k.saturating_sub(warmup)) as f64) * 0.5;
+            candles.push(tr_core::Bar {
+                ts,
+                open: px,
+                high: px + 0.5,
+                low: px - 0.5,
+                close: px,
+                volume: 100.0,
+            });
+        }
+        let report = make_report_with_trades(vec![]);
+        let first = build_playbook_from_tags(&tags, Some(&candles), interval_min, &report, &[]);
+        assert_eq!(first.missed_opportunity_windows.len(), 1);
+        let expected_dom = first.missed_opportunity_windows[0].dominant_regime.clone();
+        for _ in 0..20 {
+            let next = build_playbook_from_tags(&tags, Some(&candles), interval_min, &report, &[]);
+            assert_eq!(
+                next.missed_opportunity_windows[0].dominant_regime,
+                expected_dom
+            );
+        }
     }
 }

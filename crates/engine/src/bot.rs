@@ -4741,9 +4741,13 @@ impl PaperTradingBot {
                     {
                         match self.bybit.live_wallet_balance().await {
                             Ok(live_bal) => {
-                                self.paper_balance = live_bal;
-                                self.live_bybit_balance = Some(live_bal);
-                                self.last_live_balance_sync_ts = Some(now_ts);
+                                if live_bal.is_finite() && live_bal >= 0.0 {
+                                    self.paper_balance = live_bal;
+                                    self.live_bybit_balance = Some(live_bal);
+                                    self.last_live_balance_sync_ts = Some(now_ts);
+                                } else {
+                                    self.live_bybit_balance = None;
+                                }
                             }
                             Err(error) => {
                                 self.live_bybit_balance = None;

@@ -661,7 +661,11 @@ pub fn update_strategy_bag_with_short(
         fs::create_dir_all(parent).map_err(|e| format!("create bag dir: {e}"))?;
     }
     let json = serde_json::to_string_pretty(&bag).map_err(|e| format!("serialize bag: {e}"))?;
-    fs::write(path, json).map_err(|e| format!("write bag: {e}"))?;
+    let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+    if let Err(e) = fs::write(&tmp, &json).and_then(|_| fs::rename(&tmp, path)) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("write bag: {e}"));
+    }
     Ok(bag)
 }
 
