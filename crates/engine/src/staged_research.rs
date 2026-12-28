@@ -963,7 +963,7 @@ fn is_better_combined_result(
             && cand.total_return_pct > current.total_return_pct)
 }
 
-fn micro_mutate_params(base: &AlternativeGridParams) -> Vec<AlternativeGridParams> {
+pub fn micro_mutate_params(base: &AlternativeGridParams) -> Vec<AlternativeGridParams> {
     use crate::alternative_grid::{GridConstruction, GridExitFamily};
     const SCALES: [f64; 4] = [0.85, 0.92, 1.08, 1.15];
     let mut mutations = Vec::new();
@@ -1135,6 +1135,46 @@ fn fine_tune_combined_winner(
     }
 
     (best_long, best_short, best_result)
+}
+
+/// Deterministically mutates and optimizes an existing combined LONG+SHORT strategy
+/// on `window` using `micro_mutate_params` and `fine_tune_combined_winner`.
+#[allow(clippy::too_many_arguments)]
+pub fn optimize_combined_strategy(
+    symbol: &str,
+    interval_minutes: usize,
+    window: &[Bar],
+    config: StagedResearchConfig,
+    long_params: AlternativeGridParams,
+    short_params: AlternativeGridParams,
+    long_allocation: f64,
+    short_allocation: f64,
+    initial_result: BacktestResult,
+) -> (AlternativeGridParams, AlternativeGridParams, BacktestResult) {
+    let jepa_tags = crate::jepa_analyzer::tag_candles_jepa(window);
+    let ts_to_regime: HashMap<i64, crate::jepa_analyzer::JepaRegime> =
+        jepa_tags.iter().map(|t| (t.ts, t.regime)).collect();
+    let observed_jepa_regimes = {
+        let start = config.warmup_start.min(jepa_tags.len());
+        let mut obs = std::collections::HashSet::new();
+        for tag in &jepa_tags[start..] {
+            obs.insert(tag.regime);
+        }
+        obs.len().max(1)
+    };
+    fine_tune_combined_winner(
+        symbol,
+        interval_minutes,
+        window,
+        config,
+        long_params,
+        short_params,
+        long_allocation,
+        short_allocation,
+        initial_result,
+        &ts_to_regime,
+        observed_jepa_regimes,
+    )
 }
 
 fn entry_only_pool(

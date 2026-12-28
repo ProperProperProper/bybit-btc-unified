@@ -104,8 +104,9 @@ pub use storage::{
     save_trading_system, symbol_slug,
 };
 pub use strategy_library::{
-    StrategyLibraryEntry, best_strategy_for_regime, init_strategy_library, list_strategies,
-    strategy_library_count, upsert_strategy,
+    MAX_STRATEGY_LIBRARY_ENTRIES, StrategyLibraryEntry, best_strategy_for_regime,
+    init_strategy_library, list_strategies, prune_strategy_library, strategy_library_count,
+    upsert_strategy,
 };
 
 #[cfg(test)]

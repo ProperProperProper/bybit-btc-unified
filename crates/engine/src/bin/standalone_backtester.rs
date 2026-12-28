@@ -414,9 +414,53 @@ type LibraryCandidate = (
     Vec<tr_engine::Trade>,
 );
 
-/// Retests all archived `combined` strategies for `interval_minutes` on the latest
-/// 5-day candle window, refreshes their SQLite metrics/scores, and lets any eligible
-/// combined LONG+SHORT archived strategy compete with and beat `report.combined_long_short`.
+/// Number of top eligible archived combined strategies per timeframe to mutate & optimize
+/// via `optimize_combined_strategy` (`fine_tune_combined_winner` + `micro_mutate_params`).
+const TOP_ARCHIVED_TO_OPTIMIZE: usize = 5;
+
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+/// Loads the highest-scoring archived combined strategy's LONG params for `interval_minutes`
+/// to seed staged research with proven winners from `strategy_library`.
+fn load_best_archived_seed_for_interval(
+    db: &Path,
+    interval_minutes: usize,
+) -> Option<tr_engine::AlternativeGridParams> {
+    let entries = tr_engine::strategy_library::list_strategies(db, None, 200).ok()?;
+    for entry in entries {
+        if !entry.direction.eq_ignore_ascii_case("combined")
+            || entry.interval_minutes as usize != interval_minutes
+            || entry.score <= 0.0
+        {
+            continue;
+        }
+        let Ok(val) = serde_json::from_str::<serde_json::Value>(&entry.params_json) else {
+            continue;
+        };
+        let Ok(mut long_p) = serde_json::from_value::<tr_engine::AlternativeGridParams>(
+            val.get("long_params").cloned().unwrap_or_default(),
+        ) else {
+            continue;
+        };
+        long_p.direction = tr_engine::TradeDirection::Combined;
+        if long_p.validate_for_promotion().is_ok() {
+            return Some(long_p);
+        }
+    }
+    None
+}
+
+/// Retests up to `MAX_STRATEGY_LIBRARY_ENTRIES` (10,000) archived `combined` strategies for
+/// `interval_minutes` on the latest scored candle window, refreshes their SQLite metrics/scores,
+/// mutates & optimizes the top archived winners via `optimize_combined_strategy`, and lets any
+/// eligible combined LONG+SHORT archived or evolved strategy compete with `report.combined_long_short`.
 fn retest_and_compete_archived_strategies(
     db: &Path,
     interval_minutes: usize,
@@ -424,12 +468,26 @@ fn retest_and_compete_archived_strategies(
     report: &mut StagedResearchReport,
 ) -> Vec<LibraryCandidate> {
     let mut library_candidates = Vec::new();
-    let Ok(entries) = tr_engine::strategy_library::list_strategies(db, None, 1000) else {
+    let Ok(entries) = tr_engine::strategy_library::list_strategies(
+        db,
+        None,
+        tr_engine::MAX_STRATEGY_LIBRARY_ENTRIES,
+    ) else {
         return library_candidates;
     };
     let score_start = report.config.warmup_start.min(candles.len());
     let score_end = candles.len();
     let mut best_score = score_combined_report(report, candles).map(|m| m.0);
+    let mut optimization_pool: Vec<(
+        f64,
+        f64,
+        tr_engine::StrategyLibraryEntry,
+        tr_engine::AlternativeGridParams,
+        tr_engine::AlternativeGridParams,
+        f64,
+        f64,
+        tr_engine::BacktestResult,
+    )> = Vec::new();
 
     for entry in entries {
         if !entry.direction.eq_ignore_ascii_case("combined")
@@ -504,32 +562,154 @@ fn retest_and_compete_archived_strategies(
             if has_both_long_and_short_legs(&res)
                 && let Some(cand_metrics) =
                     score_combined_result(&res, candles, report.config.warmup_start)
-                && best_score.is_none_or(|curr| cand_metrics.0 > curr)
             {
-                eprintln!(
-                    "[backtester] archived strategy {} beat {}m winner (score {:.4} > {:.4}, ret={:.2}%, dd={:.2}%, trades={})",
-                    entry.id,
-                    interval_minutes,
+                optimization_pool.push((
                     cand_metrics.0,
-                    best_score.unwrap_or(f64::NEG_INFINITY),
-                    res.total_return_pct,
-                    res.max_drawdown,
-                    tc,
-                );
-                best_score = Some(cand_metrics.0);
-                report.combined_long_short = Some(tr_engine::staged_research::CombinedLongShortReport {
-                    best_long_candidate_id: format!("archived:{}:long", entry.id),
-                    best_short_candidate_id: format!("archived:{}:short", entry.id),
-                    long_params: long_p.clone(),
-                    short_params: short_p.clone(),
+                    fresh_score,
+                    refreshed.clone(),
+                    long_p.clone(),
+                    short_p.clone(),
                     long_allocation,
                     short_allocation,
-                    result: res.clone(),
-                });
+                    res.clone(),
+                ));
+                if best_score.is_none_or(|curr| cand_metrics.0 > curr) {
+                    eprintln!(
+                        "[backtester] archived strategy {} beat {}m winner (score {:.4} > {:.4}, ret={:.2}%, dd={:.2}%, trades={})",
+                        entry.id,
+                        interval_minutes,
+                        cand_metrics.0,
+                        best_score.unwrap_or(f64::NEG_INFINITY),
+                        res.total_return_pct,
+                        res.max_drawdown,
+                        tc,
+                    );
+                    best_score = Some(cand_metrics.0);
+                    report.combined_long_short =
+                        Some(tr_engine::staged_research::CombinedLongShortReport {
+                            best_long_candidate_id: format!("archived:{}:long", entry.id),
+                            best_short_candidate_id: format!("archived:{}:short", entry.id),
+                            long_params: long_p.clone(),
+                            short_params: short_p.clone(),
+                            long_allocation,
+                            short_allocation,
+                            result: res.clone(),
+                        });
+                }
             }
             if !res.trades.is_empty() {
                 library_candidates.push((entry.id, long_p, short_p, res.trades));
             }
+        }
+    }
+
+    // Mutate & optimize the top archived genuine winners via fine_tune_combined_winner
+    // (`micro_mutate_params` across both LONG and SHORT legs) to continuously evolve better winners.
+    optimization_pool.sort_by(|a, b| b.0.total_cmp(&a.0));
+    for (
+        parent_rank_score,
+        parent_lib_score,
+        parent_entry,
+        parent_long,
+        parent_short,
+        long_allocation,
+        short_allocation,
+        parent_res,
+    ) in optimization_pool
+        .into_iter()
+        .take(TOP_ARCHIVED_TO_OPTIMIZE)
+    {
+        let (opt_long, opt_short, opt_res) =
+            tr_engine::staged_research::optimize_combined_strategy(
+                "BTCUSDT",
+                interval_minutes,
+                candles,
+                report.config,
+                parent_long,
+                parent_short,
+                long_allocation,
+                short_allocation,
+                parent_res,
+            );
+        if !tr_engine::is_promotion_eligible(&opt_res) || !has_both_long_and_short_legs(&opt_res) {
+            continue;
+        }
+        let Some(opt_metrics) =
+            score_combined_result(&opt_res, candles, report.config.warmup_start)
+        else {
+            continue;
+        };
+        let (opt_net_pnl, opt_pf, opt_wr, opt_dd, opt_tc, opt_lib_score) =
+            compute_strategy_library_metrics(&opt_res);
+        let improved = opt_metrics.0 > parent_rank_score + 1e-9
+            || (opt_lib_score > parent_lib_score + 1e-9 && opt_metrics.0 >= parent_rank_score);
+        if !improved {
+            continue;
+        }
+        let params_json = serde_json::to_string(&serde_json::json!({
+            "long_params": opt_long,
+            "short_params": opt_short,
+            "long_allocation": long_allocation,
+            "short_allocation": short_allocation,
+        }))
+        .unwrap_or_else(|_| "{}".to_string());
+        let evolved_id = format!(
+            "evolved:{}m:{:016x}",
+            interval_minutes,
+            fnv1a_64(params_json.as_bytes())
+        );
+        let now_iso = chrono::Utc::now().to_rfc3339();
+        let evolved_entry = tr_engine::StrategyLibraryEntry {
+            id: evolved_id.clone(),
+            symbol: "BTCUSDT".to_string(),
+            interval_minutes: interval_minutes as u32,
+            direction: "combined".to_string(),
+            regime: parent_entry.regime.clone(),
+            entry_summary: format!("{:?}", opt_long.entries),
+            exit_summary: format!("{:?}", opt_long.exits),
+            net_pnl: opt_net_pnl,
+            profit_factor: opt_pf,
+            win_rate: opt_wr,
+            max_drawdown_pct: opt_dd,
+            trade_count: opt_tc,
+            score: opt_lib_score,
+            params_json,
+            source: format!("standalone_backtester:evolved:{interval_minutes}m"),
+            created_at: now_iso.clone(),
+            updated_at: now_iso,
+        };
+        if let Err(e) = tr_engine::upsert_strategy(db, &evolved_entry) {
+            eprintln!(
+                "[backtester] failed to upsert evolved strategy {}: {e}",
+                evolved_id
+            );
+        }
+        if best_score.is_none_or(|curr| opt_metrics.0 > curr) {
+            eprintln!(
+                "[backtester] evolved strategy {} (from {}) beat {}m winner (score {:.4} > {:.4}, ret={:.2}%, dd={:.2}%, trades={})",
+                evolved_id,
+                parent_entry.id,
+                interval_minutes,
+                opt_metrics.0,
+                best_score.unwrap_or(f64::NEG_INFINITY),
+                opt_res.total_return_pct,
+                opt_res.max_drawdown,
+                opt_tc,
+            );
+            best_score = Some(opt_metrics.0);
+            report.combined_long_short =
+                Some(tr_engine::staged_research::CombinedLongShortReport {
+                    best_long_candidate_id: format!("evolved:{}:long", evolved_id),
+                    best_short_candidate_id: format!("evolved:{}:short", evolved_id),
+                    long_params: opt_long.clone(),
+                    short_params: opt_short.clone(),
+                    long_allocation,
+                    short_allocation,
+                    result: opt_res.clone(),
+                });
+        }
+        if !opt_res.trades.is_empty() {
+            library_candidates.push((evolved_id, opt_long, opt_short, opt_res.trades));
         }
     }
     library_candidates
@@ -787,12 +967,14 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                 research_cfg.finalists_per_stage = 24;
                 research_cfg.seed = (chrono::Utc::now().timestamp() as u64)
                     ^ ((interval_minutes as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+                let interval_seed = load_best_archived_seed_for_interval(&db, interval_minutes);
+                let effective_seed = interval_seed.as_ref().or(seed_winner);
                 match run_staged_research_with_seed_winner_progress_in_dir_for_interval(
                     "BTCUSDT",
                     &candles,
                     research_cfg,
                     RandomizedResearchBounds::default(),
-                    seed_winner,
+                    effective_seed,
                     Some(&progress),
                     std::path::Path::new("config"),
                     interval_minutes,
@@ -849,43 +1031,53 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                                 .max_by_key(|(_, count)| *count)
                                 .map(|(regime, _)| regime.clone())
                                 .unwrap_or_else(|| "All".to_string());
-                            let (net_pnl, profit_factor, win_rate, max_drawdown_pct, trade_count, score) =
-                                compute_strategy_library_metrics(&cls.result);
-                            let now_iso = chrono::Utc::now().to_rfc3339();
-                            let lib_entry = tr_engine::StrategyLibraryEntry {
-                                id: format!(
-                                    "combined:{}m:{}+{}",
-                                    interval_minutes,
-                                    cls.best_long_candidate_id,
-                                    cls.best_short_candidate_id
-                                ),
-                                symbol: "BTCUSDT".to_string(),
-                                interval_minutes: interval_minutes as u32,
-                                direction: "combined".to_string(),
-                                regime: dominant_regime,
-                                entry_summary: format!("{:?}", combined_candidate.params.entries),
-                                exit_summary: format!("{:?}", combined_candidate.params.exits),
-                                net_pnl,
-                                profit_factor,
-                                win_rate,
-                                max_drawdown_pct,
-                                trade_count,
-                                score,
-                                params_json: serde_json::to_string(&serde_json::json!({
-                                    "long_params": cls.long_params,
-                                    "short_params": cls.short_params,
-                                    "long_allocation": cls.long_allocation,
-                                    "short_allocation": cls.short_allocation,
-                                }))
-                                .unwrap_or_else(|_| "{}".to_string()),
-                                source: format!("standalone_backtester:{interval_minutes}m"),
-                                created_at: now_iso.clone(),
-                                updated_at: now_iso,
-                            };
-                            if let Err(err) = tr_engine::upsert_strategy(&db, &lib_entry) {
-                                eprintln!(
-                                    "warning: failed to upsert {interval_minutes}m strategy_library entry: {err}"
-                                );
+                            if tr_engine::is_promotion_eligible(&cls.result)
+                                && has_both_long_and_short_legs(&cls.result)
+                            {
+                                let (
+                                    net_pnl,
+                                    profit_factor,
+                                    win_rate,
+                                    max_drawdown_pct,
+                                    trade_count,
+                                    score,
+                                ) = compute_strategy_library_metrics(&cls.result);
+                                let now_iso = chrono::Utc::now().to_rfc3339();
+                                let lib_entry = tr_engine::StrategyLibraryEntry {
+                                    id: format!(
+                                        "combined:{}m:{}+{}",
+                                        interval_minutes,
+                                        cls.best_long_candidate_id,
+                                        cls.best_short_candidate_id
+                                    ),
+                                    symbol: "BTCUSDT".to_string(),
+                                    interval_minutes: interval_minutes as u32,
+                                    direction: "combined".to_string(),
+                                    regime: dominant_regime,
+                                    entry_summary: format!("{:?}", combined_candidate.params.entries),
+                                    exit_summary: format!("{:?}", combined_candidate.params.exits),
+                                    net_pnl,
+                                    profit_factor,
+                                    win_rate,
+                                    max_drawdown_pct,
+                                    trade_count,
+                                    score,
+                                    params_json: serde_json::to_string(&serde_json::json!({
+                                        "long_params": cls.long_params,
+                                        "short_params": cls.short_params,
+                                        "long_allocation": cls.long_allocation,
+                                        "short_allocation": cls.short_allocation,
+                                    }))
+                                    .unwrap_or_else(|_| "{}".to_string()),
+                                    source: format!("standalone_backtester:{interval_minutes}m"),
+                                    created_at: now_iso.clone(),
+                                    updated_at: now_iso,
+                                };
+                                if let Err(err) = tr_engine::upsert_strategy(&db, &lib_entry) {
+                                    eprintln!(
+                                        "warning: failed to upsert {interval_minutes}m strategy_library entry: {err}"
+                                    );
+                                }
                             }
                         }
                         let tf_library_candidates = retest_and_compete_archived_strategies(
@@ -1325,7 +1517,7 @@ fn handle(mut stream: TcpStream, state: Arc<Mutex<AppState>>, db: PathBuf) -> Re
                             }
                             "limit" => {
                                 if let Ok(parsed) = v.parse::<usize>() {
-                                    limit = parsed.clamp(1, 500);
+                                    limit = parsed.clamp(1, tr_engine::MAX_STRATEGY_LIBRARY_ENTRIES);
                                 }
                             }
                             _ => {}
@@ -1881,6 +2073,72 @@ mod tests {
         assert_ne!(refreshed[0].updated_at, "2026-01-01T00:00:00Z");
 
         // Cleanup
+        let _ = std::fs::remove_file(&db_path);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_best_archived_seed_selects_highest_scoring_for_interval() {
+        let dir = std::env::temp_dir().join(format!(
+            "backtester_seed_test_{}_{}",
+            std::process::id(),
+            chrono::Utc::now().timestamp_nanos_opt().unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("bars.sqlite3");
+        tr_engine::init_strategy_library(&db_path).unwrap();
+
+        let mut low_p = tr_engine::AlternativeGridParams::default();
+        low_p.levels = 2;
+        low_p.direction = tr_engine::TradeDirection::Long;
+        let mut high_p = tr_engine::AlternativeGridParams::default();
+        high_p.levels = 4;
+        high_p.direction = tr_engine::TradeDirection::Long;
+        let mut other_tf_p = tr_engine::AlternativeGridParams::default();
+        other_tf_p.levels = 6;
+        other_tf_p.direction = tr_engine::TradeDirection::Long;
+
+        let make_entry = |id: &str, interval: u32, score: f64, lp: &tr_engine::AlternativeGridParams| {
+            tr_engine::StrategyLibraryEntry {
+                id: id.to_string(),
+                symbol: "BTCUSDT".to_string(),
+                interval_minutes: interval,
+                direction: "combined".to_string(),
+                regime: "All".to_string(),
+                entry_summary: "test".to_string(),
+                exit_summary: "test".to_string(),
+                net_pnl: 100.0,
+                profit_factor: 1.5,
+                win_rate: 60.0,
+                max_drawdown_pct: 2.5,
+                trade_count: 15,
+                score,
+                params_json: serde_json::to_string(&serde_json::json!({
+                    "long_params": lp,
+                    "short_params": lp,
+                    "long_allocation": 0.95,
+                    "short_allocation": 0.95,
+                }))
+                .unwrap(),
+                source: "unit_test".to_string(),
+                created_at: "2026-01-01T00:00:00Z".to_string(),
+                updated_at: "2026-01-01T00:00:00Z".to_string(),
+            }
+        };
+
+        tr_engine::upsert_strategy(&db_path, &make_entry("m30-low", 30, 1.2, &low_p)).unwrap();
+        tr_engine::upsert_strategy(&db_path, &make_entry("m30-high", 30, 4.5, &high_p)).unwrap();
+        tr_engine::upsert_strategy(&db_path, &make_entry("m15-top", 15, 9.9, &other_tf_p)).unwrap();
+
+        let seed_30 = load_best_archived_seed_for_interval(&db_path, 30).unwrap();
+        assert_eq!(seed_30.levels, 4);
+        assert_eq!(seed_30.direction, tr_engine::TradeDirection::Combined);
+
+        let seed_15 = load_best_archived_seed_for_interval(&db_path, 15).unwrap();
+        assert_eq!(seed_15.levels, 6);
+
+        assert!(load_best_archived_seed_for_interval(&db_path, 5).is_none());
+
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir_all(&dir);
     }

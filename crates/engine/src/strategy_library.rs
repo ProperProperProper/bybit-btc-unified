@@ -9,6 +9,9 @@ use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
+/// Maximum number of genuine winning combined LONG+SHORT strategies retained in `strategy_library`.
+pub const MAX_STRATEGY_LIBRARY_ENTRIES: usize = 10_000;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct StrategyLibraryEntry {
     pub id: String,
@@ -142,7 +145,42 @@ pub fn upsert_strategy(db_path: &Path, entry: &StrategyLibraryEntry) -> Result<(
         ],
     )
     .with_context(|| format!("upsert strategy '{}' into strategy_library", entry.id))?;
+    prune_strategy_library_conn(&conn, MAX_STRATEGY_LIBRARY_ENTRIES)?;
     Ok(())
+}
+
+fn prune_strategy_library_conn(conn: &Connection, max_entries: usize) -> Result<usize> {
+    let total: i64 = conn.query_row("SELECT COUNT(*) FROM strategy_library", [], |row| {
+        row.get(0)
+    })?;
+    if (total.max(0) as usize) <= max_entries {
+        return Ok(0);
+    }
+    let deleted = if max_entries == 0 {
+        conn.execute("DELETE FROM strategy_library", [])
+            .context("prune all entries from strategy_library")?
+    } else {
+        conn.execute(
+            "DELETE FROM strategy_library
+             WHERE id NOT IN (
+                 SELECT id FROM strategy_library
+                 ORDER BY score DESC, updated_at DESC, id ASC
+                 LIMIT ?1
+             )",
+            params![max_entries as i64],
+        )
+        .context("prune lowest-scoring entries from strategy_library")?
+    };
+    Ok(deleted)
+}
+
+/// Prunes `strategy_library` to retain at most `max_entries` strategies,
+/// keeping the highest-scoring entries and deleting the lowest-scoring ones.
+/// Returns the number of deleted rows.
+pub fn prune_strategy_library(db_path: &Path, max_entries: usize) -> Result<usize> {
+    let conn = open_connection(db_path)?;
+    ensure_schema(&conn)?;
+    prune_strategy_library_conn(&conn, max_entries)
 }
 
 fn row_to_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<StrategyLibraryEntry> {
@@ -360,6 +398,43 @@ mod tests {
 
         let best_none = best_strategy_for_regime(&db, "High-Vol Chop").unwrap();
         assert!(best_none.is_none());
+
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn test_prune_strategy_library_keeps_highest_scores() {
+        assert_eq!(MAX_STRATEGY_LIBRARY_ENTRIES, 10_000);
+        let db = temp_db_path("prune_lowest");
+        init_strategy_library(&db).unwrap();
+
+        for i in 0..10 {
+            let entry = sample_entry(&format!("strat-{i}"), "combined", "Trending Up", i as f64);
+            upsert_strategy(&db, &entry).unwrap();
+        }
+        assert_eq!(strategy_library_count(&db), 10);
+
+        // Pruning when count <= max_entries is a no-op
+        let deleted_noop = prune_strategy_library(&db, 10).unwrap();
+        assert_eq!(deleted_noop, 0);
+        assert_eq!(strategy_library_count(&db), 10);
+
+        // Prune to top 4: should keep scores 9, 8, 7, 6 and delete 0..=5
+        let deleted = prune_strategy_library(&db, 4).unwrap();
+        assert_eq!(deleted, 6);
+        assert_eq!(strategy_library_count(&db), 4);
+
+        let remaining = list_strategies(&db, None, 10).unwrap();
+        let remaining_ids: Vec<&str> = remaining.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(
+            remaining_ids,
+            vec!["strat-9", "strat-8", "strat-7", "strat-6"]
+        );
+
+        // Prune to 0 deletes all remaining rows
+        let deleted_all = prune_strategy_library(&db, 0).unwrap();
+        assert_eq!(deleted_all, 4);
+        assert_eq!(strategy_library_count(&db), 0);
 
         let _ = std::fs::remove_file(&db);
     }
