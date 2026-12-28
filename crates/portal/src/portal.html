@@ -1683,12 +1683,15 @@ async function loadPaper() {
     }
   }
 
+  const paperCumP = trades.reduce((acc, t) => acc + Math.max(Number(t.net_pnl) || 0, 0), 0);
+  const paperCumL = trades.reduce((acc, t) => acc + Math.min(Number(t.net_pnl) || 0, 0), 0);
   const paperBase = Math.max((Number(d.paper_balance) || 0) - realizedPnl, 1);
   const paperCumPct = (realizedPnl / paperBase) * 100;
   document.getElementById('paper-summary').innerHTML = [
     kvCard('Status', d.running ? 'RUNNING' : (res.ok ? 'STOPPED' : 'OFFLINE'), d.running ? 'ok' : 'err'),
     kvCard('Paper Balance', fmtUsd(d.paper_balance)),
     kvCard('Realized PnL', trades.length > 0 ? `${fmtUsd(realizedPnl)} (${fmtPct(paperCumPct)})` : '$0.00 (0.00%)', trades.length > 0 ? (realizedPnl >= 0 ? 'ok' : 'err') : undefined),
+    kvCard('CumP / CumL', `${fmtUsd(paperCumP)} / ${fmtUsd(paperCumL)}`, paperCumP >= Math.abs(paperCumL) ? 'ok' : 'err'),
     kvCard('Unrealized PnL', posList.length > 0 && mark !== null ? fmtUsd(unrealizedPnl) : 'Flat', posList.length > 0 ? (unrealizedPnl >= 0 ? 'ok' : 'err') : undefined),
     kvCard('Interval', d.active_interval ? d.active_interval + 'm' : '--'),
     kvCard('Open Positions', posList.length),
@@ -1820,6 +1823,8 @@ async function loadLive() {
     : (displayWallet !== null ? displayWallet * 0.2 : null);
   const maxLossLabel = maxLossUsd !== null ? fmtUsd(maxLossUsd) : '20% wallet';
 
+  const liveCumP = liveTrades.reduce((acc, t) => acc + Math.max(Number(t.net_pnl) || 0, 0), 0);
+  const liveCumL = liveTrades.reduce((acc, t) => acc + Math.min(Number(t.net_pnl) || 0, 0), 0);
   const liveBase = displayWallet !== null ? Math.max(displayWallet - displayPnl, 1) : null;
   const liveCumPct = liveBase !== null ? (displayPnl / liveBase) * 100 : null;
   const pnlDisplayText = liveCumPct !== null ? `${fmtUsd(displayPnl)} (${fmtPct(liveCumPct)})` : fmtUsd(displayPnl);
@@ -1830,6 +1835,7 @@ async function loadLive() {
     kvCard(isLive ? 'Wallet Balance' : 'Dry-Run Wallet', displayWallet !== null ? fmtUsd(displayWallet) : '--'),
     kvCard('Leverage', typeof la.leverage === 'number' ? la.leverage + 'x' : '--'),
     kvCard(isLive ? 'Cumulative PnL' : 'Dry-Run Cumul. PnL', pnlDisplayText, displayPnl > 0 ? 'ok' : (displayPnl < 0 ? 'err' : undefined)),
+    kvCard('CumP / CumL', `${fmtUsd(liveCumP)} / ${fmtUsd(liveCumL)}`, liveCumP >= Math.abs(liveCumL) ? 'ok' : 'err'),
   ].join('');
 
   // Live Exchange Position
