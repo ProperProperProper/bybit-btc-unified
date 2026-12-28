@@ -207,7 +207,7 @@ JEPA Trader solves this with a **Dual-Stack JEPA Architecture**:
 |     - Closed-form ridge regression in pure Rust                         |
 |     - Runs identically in backtester, paper bot, and live bot           |
 |                                                                         |
-|  2. NEURAL JEPA (train_neural_jepa.py)     [Daily Apple Silicon MPS]    |
+|  2. NEURAL JEPA (train_neural_jepa.py)   [90m Apple Silicon MPS]      |
 |     - PyTorch DeepTemporalTransformerJEPA v2 (seeded, deterministic)    |
 |     - Blind 30% OOS-calibrated Fakeout & 2-Layer MLP Fast-Exit heads    |
 |     - Exports compact weights -> config/neural_jepa_capability.json     |
@@ -238,7 +238,7 @@ JEPA Trader solves this with a **Dual-Stack JEPA Architecture**:
 Let us inspect two real files from `crates/engine/src/` to see how the Dual-Stack JEPA is actually wired in production.
 
 ### 1. The Exported Capability Structs (`crates/engine/src/rust_jepa.rs`)
-When `train_neural_jepa.py` finishes its daily Apple Silicon MPS run, it does **not** ship a 400 MB `.pt` checkpoint into the trading bot. Instead, it exports compact, calibrated linear/MLP head weights into `neural_jepa_capability.json`, which Rust deserializes directly:
+When `train_neural_jepa.py` finishes its 90-minute Apple Silicon MPS run (`StartInterval: 5400`), it does **not** ship a 400 MB `.pt` checkpoint into the trading bot. Instead, it exports compact, calibrated linear/MLP head weights into `neural_jepa_capability.json`, which Rust deserializes directly:
 
 ```rust
 // From crates/engine/src/rust_jepa.rs
@@ -345,7 +345,7 @@ Before moving to Chapter 2, internalize these five design rules:
 
 - [ ] **Stop predicting raw future prices.** Frame your ML objective around latent market state, regime classification, and precision-first trade gating.
 - [ ] **Keep LLMs out of the execution loop.** Every live decision must be 100% deterministic and bit-for-bit replayable on historical bars.
-- [ ] **Separate training from execution.** Train offline (e.g., daily PyTorch MPS jobs), export compact calibrated artifacts (`neural_jepa_capability.json`), and run inference natively in your compiled trading engine.
+- [ ] **Separate training from execution.** Train offline (e.g., 90-minute PyTorch MPS jobs via `LaunchAgent`), export compact calibrated artifacts (`neural_jepa_capability.json`), and run inference natively in your compiled trading engine.
 - [ ] **Enforce backtest-to-live inference parity.** The exact same gate and scoring code must run in both historical replay and live/paper execution.
 - [ ] **Default to abstention.** An ML filter should only intervene when its blind out-of-sample precision and false-positive rate are statistically proven.
 
@@ -355,7 +355,7 @@ Before moving to Chapter 2, internalize these five design rules:
 
 1. Why does minimizing Mean Squared Error (MSE) on raw future returns often cause a trading model to underperform in live crypto markets?
 2. In the worked numerical example (Section 1.3), how did JEPA's latent prediction error (`e_t`) and efficiency ratio distinguish Regime A (`TREND_UP`) from Regime B (`CHOP_NOISE`) without predicting an exact future price?
-3. What operational and mathematical advantages come from pairing a Pure-Rust JEPA core with a daily-retrained Neural JEPA exported to JSON?
+3. What operational and mathematical advantages come from pairing a Pure-Rust JEPA core with a 90-minute-retrained Neural JEPA exported to JSON?
 4. Why does `FakeoutDirectionModel` default `enabled` to `false` and store `oos_precision` and `oos_fpr` alongside the weights?
 
 ---
@@ -472,7 +472,7 @@ Without determinism:
 ### How It Works in JEPA Trader
 Determinism is enforced across both halves of the Dual-Stack JEPA architecture:
 
-1. **Offline Training (`jepa_trainer/train_neural_jepa.py`):** PyTorch and NumPy are explicitly seeded (`torch.manual_seed(42)`) so daily Apple Silicon MPS retraining runs are reproducible and auditable.
+1. **Offline Training (`jepa_trainer/train_neural_jepa.py`):** PyTorch and NumPy are explicitly seeded (`torch.manual_seed(42)`) so 90-minute Apple Silicon MPS retraining runs are reproducible and auditable.
 2. **Online Execution (`tr-core`, `tr-engine`):** All indicator math, Depth-2 Path Signatures, online Welford standardization, ridge regression, and neural MLP forward passes execute in pure, deterministic Rust. There are **zero LLM calls** and **zero non-deterministic RNG calls** anywhere in the trading or backtesting paths.
 
 ---
@@ -726,20 +726,20 @@ At runtime, the system runs as four decoupled processes communicating over local
               |                                    |  |    Causal Depth-2 Path Signatures  |
               | - bars.sqlite3                     |  |    + Levy Area + Ridge Regression  |
               |   * OHLCV candles (5m/15m/30m)     |  |                                    |
-              |   * strategy_library (L+S archive) |  | 2. Neural JEPA (train_neural_jepa) |
-              | - jepa_regime_playbook.json        |  |    Daily MPS LaunchAgent           |
+              |   * strategy_library (10k archive) |  | 2. Neural JEPA (train_neural_jepa) |
+              | - jepa_regime_playbook.json        |  |    90m MPS LaunchAgent (5400s)     |
               |   (disk mtime hot-reloaded by bots)|  |    DeepTemporalTransformerJEPA v2  |
               | - neural_jepa_capability.json      |  |    + OOS-Calibrated Fakeout &      |
               |   (disk mtime hot-reloaded by Rust)|  |    2-Layer MLP Fast-Exit Heads     |
-              | - backtester_state.json            |  |    (self-mutating horizon/ATR)     |
-              | - paper_state.json / live_audit    |  |                                    |
+              | - backtester_state.json            |  |    (self-mutating horizon/ATR,     |
+              | - state.sqlite3 / live_audit.jsonl |  |     state.sqlite3 trade feedback)  |
               +------------------------------------+  +------------------------------------+
 ```
 
 ### Process Responsibilities
 
 1. **`standalone_backtester` (`:8788`):** Continuously runs staged multi-timeframe searches (`5m`, `15m`, `30m`—10,000 combined `LONG + SHORT` candidates per timeframe every 5 minutes), scores them on a blind 70/30 out-of-sample split, archives winners into SQLite `strategy_library`, and exposes `/results` and `/signal` over localhost HTTP.
-2. **`paper_bot` (`:8787`):** Forward-tests promoted combined `LONG + SHORT` strategies in real time using `current_price` + `5 bps` slippage, hot-loading updates from `:8788` on a 1-candle cadence and persisting state to `paper_state.json`.
+2. **`paper_bot` (`:8787`):** Forward-tests promoted combined `LONG + SHORT` strategies in real time using `current_price` + `5 bps` slippage, hot-loading updates from `:8788` on a 1-candle cadence, enforcing a 3-candle post-exit cooldown, and persisting state to SQLite `state.sqlite3` (with JSON fallback).
 3. **`live_bot` (`:8789`):** Executes real Bybit linear perpetual orders—**disarmed (dry-run) by default** until `--arm-live` is passed—enforcing the 20% daily loss circuit breaker, exchange-side SL/TP orders, and immutable audit logging (`live_audit`).
 4. **`portal_server` (`:8780`):** A read-mostly observer and reverse-proxy aggregator serving the 6-tab UI (`Overview`, `Backtester`, `JEPA`, `Paper`, `Live`, `Docs`) via Server-Sent Events (`/api/stream`). If the portal crashes or restarts, trading never skips a beat.
 
@@ -755,11 +755,11 @@ Let us quantify the runtime footprint of this 4-process architecture on a single
 | **`paper_bot`** | `:8787` | < 1% idle; < 5 ms per bar | ~25–40 MB | < 15 ms (SQLite read + JEPA + fill) | **Zero** (isolated OS process) |
 | **`live_bot`** | `:8789` | < 1% idle; < 5 ms per bar | ~25–40 MB | < 200 ms (includes Bybit REST RTT) | **Protected** (exchange-side SL/TP) |
 | **`portal_server`** | `:8780` | < 2% (SSE broadcast) | ~20–35 MB | N/A (pure observer) | **Zero** (isolated OS process) |
-| **`train_neural_jepa.py`** | Batch | Apple Silicon MPS GPU (1x/day) | ~600 MB (ephemeral) | Runs offline via `LaunchAgent` | **Zero** (atomic JSON swap) |
+| **`train_neural_jepa.py`** | Batch | Apple Silicon MPS GPU (every 90m) | ~600 MB (ephemeral) | Runs offline via `LaunchAgent` (`5400s`) | **Zero** (atomic JSON swap) |
 
 Look at the numbers:
 - Even when `standalone_backtester` is evaluating 10,000 combined `LONG + SHORT` candidates across `5m`, `15m`, and `30m`, the OS scheduler isolates `live_bot`'s tiny `< 5 ms` Rust inference pass from the backtester's thread pool.
-- `train_neural_jepa.py` runs on the Apple Silicon MPS GPU once per day, writes `neural_jepa_capability.json`, and exits—leaving **zero Python processes** running during the other 23 hours and 55 minutes of the day.
+- `train_neural_jepa.py` runs on the Apple Silicon MPS GPU every 90 minutes (`StartInterval: 5400`), reads real closed Paper/Live trade feedback from `state.sqlite3`, writes `neural_jepa_capability.json`, and exits—leaving **zero Python processes** running between training windows.
 
 ---
 
@@ -771,9 +771,9 @@ JEPA Trader solves both with two battle-tested primitives under `~/Library/Appli
 
 ### 1. Disk-`mtime` Hot-Reloaded JSON Artifacts
 - `jepa_regime_playbook.json` (regime-to-specialist routing table)
-- `neural_jepa_capability.json` (daily Apple Silicon MPS-trained weights and OOS-calibrated thresholds)
+- `neural_jepa_capability.json` (90-minute Apple Silicon MPS-trained weights and OOS-calibrated thresholds)
 
-On each candle cycle, the Rust engine checks the file modification timestamp (`mtime`). If the daily `LaunchAgent` has atomically written a fresh `neural_jepa_capability.json` (write to `.tmp` in the same directory, then `rename()`), the engine parses, validates, and swaps the new weights into memory with **zero downtime** and **zero restart risk**. If the file is corrupt or fails deserialization, the engine logs an error and keeps the previous valid artifact (fail-closed).
+On each candle cycle, the Rust engine checks the file modification timestamp (`mtime`). If the 90-minute `LaunchAgent` (`StartInterval: 5400`) has atomically written a fresh `neural_jepa_capability.json` (write to `.tmp` in the same directory, then `rename()`), the engine parses, validates, and swaps the new weights into memory with **zero downtime** and **zero restart risk**. If the file is corrupt or fails deserialization, the engine logs an error and keeps the previous valid artifact (fail-closed).
 
 ### 2. Self-Healing SQLite (`crates/data/src/cache.rs`)
 Authoritative OHLCV bars and `strategy_library` records live in `bars.sqlite3` using `rusqlite` with bundled SQLite (zero external database administration). Look at how `BarCache::open` handles database corruption fail-safely:
@@ -834,8 +834,8 @@ When four processes share a single machine, ambiguity over *who writes what* is 
 | **`http://127.0.0.1:8788/results`** | `standalone_backtester` (`:8788`) | `paper_bot`, `portal_server` | Localhost JSON HTTP (1-candle poll) | Bots keep last known valid strategy if `:8788` restarts |
 | **`http://127.0.0.1:8788/signal`** | `standalone_backtester` (`:8788`) | `paper_bot`, `portal_server` | Localhost JSON HTTP | Bots compute/verify locally; never fail open |
 | **`jepa_regime_playbook.json`** | Backtester / Playbook builder | Paper, Live, Portal | Atomic temp-file + `rename()`, `mtime` poll | Parse error keeps previous valid playbook in memory |
-| **`neural_jepa_capability.json`** | `train_neural_jepa.py` (MPS) | Backtester, Paper, Live | Daily `LaunchAgent` atomic `rename()` | Missing/invalid file sets `enabled = false` (abstain) |
-| **`paper_state.json`** | `paper_bot` (`:8787`) | `portal_server` (`:8780`) | Atomic write on fill / bar close | Clean cold-start recovery on restart |
+| **`neural_jepa_capability.json`** | `train_neural_jepa.py` (MPS) | Backtester, Paper, Live | 90-minute `LaunchAgent` (`5400s`) atomic `rename()` | Missing/invalid file sets `enabled = false` (abstain) |
+| **`state.sqlite3`** | `paper_bot` (`:8787`), `live_bot` (`:8789`) | `portal_server` (`:8780`), `train_neural_jepa.py` | SQLite transactional write on fill / bar close | Clean cold-start recovery on restart (with JSON fallback) |
 | **`live_audit` log** | `live_bot` (`:8789`) | `portal_server`, Operator | Append-only JSONL audit trail | Immutable post-trade forensics |
 | **`http://127.0.0.1:8780/api/stream`** | `portal_server` (`:8780`) | Browser UI (6 tabs) | Server-Sent Events (SSE) | Portal crash has **zero** effect on `:8787`, `:8788`, `:8789` |
 
@@ -845,7 +845,7 @@ To see how these four processes collaborate over a normal 24-hour trading day, t
 1. **Cold Start (`T = 0`):** `standalone_backtester`, `paper_bot`, `live_bot` (disarmed by default unless `--arm-live` is passed), and `portal_server` boot independently. Each opens `bars.sqlite3`, verifies canonical `5m`/`15m`/`30m` bars, and loads `jepa_regime_playbook.json` and `neural_jepa_capability.json` if present.
 2. **Every 5 Minutes (Research Cycle):** `standalone_backtester` (`:8788`) pulls newly closed candles, runs its staged 10,000-candidate combined `LONG + SHORT` search across `5m`, `15m`, and `30m`, enforces `< 4.99%` max drawdown and zero-liquidation gates on the blind 70/30 OOS split, and archives passing strategies into `strategy_library`.
 3. **Every Closed Candle (Execution Cycle):** `paper_bot` (`:8787`) and `live_bot` (`:8789`) wake on the closed-bar boundary, check file `mtime`s for hot-reloaded JEPA artifacts, evaluate `evaluate_jepa_regime(bars)`, consult `risk_governor::authorize_entry`, and execute combined `LONG + SHORT` entries or reduce-only exits.
-4. **Once Daily (Apple Silicon MPS Retrain):** A macOS `LaunchAgent` runs `jepa_trainer/train_neural_jepa.py` on local Apple Silicon MPS with `torch.manual_seed(42)`. It retrains `DeepTemporalTransformerJEPA v2`, calibrates the Fakeout and 2-Layer MLP Fast-Exit heads on the blind 30% OOS split, and atomically renames the new `neural_jepa_capability.json` into place. On the very next candle close, all Rust processes hot-reload the updated weights with zero downtime.
+4. **Every 90 Minutes (Apple Silicon MPS Retrain):** A macOS `LaunchAgent` (`StartInterval: 5400`) runs `jepa_trainer/train_neural_jepa.py` on local Apple Silicon MPS with `torch.manual_seed(42)`. It reads real closed Paper/Live trade feedback from `state.sqlite3` (`paper_state` table, with JSON fallback), retrains `DeepTemporalTransformerJEPA v2`, calibrates the Fakeout and 2-Layer MLP Fast-Exit heads on the blind 30% OOS split, and atomically renames the new `neural_jepa_capability.json` into place. On the very next candle close, all Rust processes hot-reload the updated weights with zero downtime.
 
 ---
 
@@ -862,7 +862,7 @@ To see how these four processes collaborate over a normal 24-hour trading day, t
 - [ ] **Use a single workspace/monorepo** so your backtester, paper bot, and live bot compile against the exact same indicator, JEPA, and margin math.
 - [ ] **Isolate execution into separate OS processes:** Research/backtesting (`:8788`), paper (`:8787`), live (`:8789`), and UI (`:8780`) should never share a single crash domain.
 - [ ] **Use SQLite with quarantine-on-corruption** for local market data & strategy archiving instead of ad-hoc CSV files that corrupt on partial writes.
-- [ ] **Hot-reload ML weights via atomic file rename + `mtime` checks** so daily retraining never requires restarting your live trading daemon.
+- [ ] **Hot-reload ML weights via atomic file rename + `mtime` checks** so 90-minute retraining never requires restarting your live trading daemon.
 - [ ] **Make your dashboard a pure observer** so UI bugs can never interrupt order execution.
 
 ---
@@ -1520,7 +1520,7 @@ Look closely at **Step C** and **Step E**:
 
 1. **Cold-Start Warmup:** During the first `lookback - 1` bars (15 bars by default), Path Signature features are zeroed out and `RustJepaModel` emits `"CHOP_NOISE"` with neutral `0.5` uncertainty. Furthermore, `W` is not solved until `transitions >= 2`. Always enforce a warmup period (at least `lookback + 5` bars) before allowing any strategy entries.
 2. **Linearity of the Ridge Predictor:** Closed-form ridge regression is convex (zero local minima) and lightning fast, but it only models linear one-step transitions in the 8D signature space. It excels at detecting immediate structural breaks, volatility shocks, and trend/chop transitions, while non-linear multi-horizon temporal patterns (`t+1`, `t+2`, `t+4`) are delegated to the Neural JEPA in Chapter 6.
-3. **Expanding-Window Inertia:** Because `xtx`, `xty`, and Welford's `mean`/`m2` accumulate over the entire causal prefix `bars[0..=t]`, a multi-month backtest gradually builds inertia in $W$. This is a feature for preventing overfitting to a 20-bar noise burst, but it means `RustJepaModel` adapts smoothly rather than instantaneously to secular volatility shifts—another reason we pair it with the daily-retrained Neural JEPA and Regime Playbook.
+3. **Expanding-Window Inertia:** Because `xtx`, `xty`, and Welford's `mean`/`m2` accumulate over the entire causal prefix `bars[0..=t]`, a multi-month backtest gradually builds inertia in $W$. This is a feature for preventing overfitting to a 20-bar noise burst, but it means `RustJepaModel` adapts smoothly rather than instantaneously to secular volatility shifts—another reason we pair it with the 90-minute-retrained Neural JEPA and Regime Playbook.
 4. **Degenerate Exchange Candles:** Exchange maintenance windows can emit flat or zero-volume bars. Never remove the `+ 1.0` volume smoothing or the `sanitize()` finiteness clamps; a single `NaN` entering `xtx` would poison every subsequent Gauss-Jordan solve for the rest of the session.
 
 ---
@@ -1560,7 +1560,7 @@ Within thirty days, three hidden costs surface and begin bleeding real capital:
 2. **Backtest-to-Live Feature Skew:** The Python training script computes ATR, EMA slopes, or Kaufman efficiency one way, while the live execution bot computes them slightly differently—silently invalidating every backtest metric.
 3. **Representation Collapse:** Naive self-supervised neural JEPAs without proper regularization discover a trivial shortcut: the encoder outputs the exact same constant vector $z = c$ for every input candle window. The latent prediction loss $\|z_{\text{pred}} - z_{\text{target}}\|^2$ drops to `0.0000`, the training dashboard looks magnificent, and the model emits completely useless trading signals.
 
-JEPA Trader takes a radically simpler, battle-tested approach: **local daily retraining on Apple Silicon MPS** (`jepa_trainer/train_neural_jepa.py`), exporting a single compact, versioned, auditable JSON artifact (`config/neural_jepa_capability.json`) that the compiled Rust engine hot-reloads with zero downtime. Python never touches an exchange API key, never places an order, and never sits in the live execution path.
+JEPA Trader takes a radically simpler, battle-tested approach: **local 90-minute retraining on Apple Silicon MPS** (`jepa_trainer/train_neural_jepa.py`, `StartInterval: 5400`), exporting a single compact, versioned, auditable JSON artifact (`config/neural_jepa_capability.json`) that the compiled Rust engine hot-reloads with zero downtime. Python never touches an exchange API key, never places an order, and never sits in the live execution path.
 
 ---
 
@@ -1784,7 +1784,7 @@ def vicreg_loss(
 
 ### Walkthrough 2: Zero-Downtime `mtime` Hot-Reloading in Rust (`rust_jepa.rs`)
 
-When the daily macOS `LaunchAgent` finishes training on Apple Silicon MPS, it writes the updated `neural_jepa_capability.json`. The Rust trading engine does not need to be restarted—which is critical when `live_bot` or `paper_bot` is actively managing an open leveraged position.
+When the 90-minute macOS `LaunchAgent` (`StartInterval: 5400`) finishes training on Apple Silicon MPS, it writes the updated `neural_jepa_capability.json`. The Rust trading engine does not need to be restarted—which is critical when `live_bot` or `paper_bot` is actively managing an open leveraged position.
 
 Instead, `load_cached_capability_models()` in `crates/engine/src/rust_jepa.rs` checks the file's modification timestamp (`mtime`) behind a process-wide `OnceLock<Mutex<CachedFakeoutModels>>`:
 
@@ -1839,7 +1839,7 @@ Look at the **fail-closed resilience** built into those 25 lines:
 
 ## 6.6 Trade-Offs & Pitfalls
 
-1. **Daily Cadence vs. Intraday Regime Shocks:** A daily MPS retrain adapts smoothly to weekly volatility shifts, but it will not retrain mid-flash-crash. That is why the Neural JEPA is paired with the always-on Pure-Rust JEPA (Chapter 5) and hard stop-loss / daily loss guardrails (Chapter 12).
+1. **90-Minute Cadence vs. Intraday Regime Shocks:** A 90-minute MPS retrain (`StartInterval: 5400`) adapts smoothly to intraday and weekly volatility shifts, but it will not retrain mid-flash-crash. That is why the Neural JEPA is paired with the always-on Pure-Rust JEPA (Chapter 5) and hard stop-loss / daily loss guardrails (Chapter 12).
 2. **MPS Floating-Point Nuances:** Apple Silicon MPS is fast and energy-efficient for a 6-layer `d_model=192` Transformer, but GPU matrix multiplications can exhibit tiny non-associative rounding differences across macOS updates. We seed PyTorch (`torch.manual_seed(42)`) during training, and because **all live and backtest inference runs in pure Rust `f64` math** on the exported JSON weights, replay determinism in the trading engine is 100% guaranteed.
 3. **Multi-Timeframe Freshness:** Look at `config/neural_jepa_capability.json`: each timeframe (`5m`, `15m`, `30m`) records its own `decision_ts` (e.g., `5m: 1798379100`, `15m: 1798378200`, `30m: 1798376400`). Notice how in that real snapshot, `5m` reads `TrendingDown` (`0.901`), `15m` reads `TrendingUp` (`0.665`), and `30m` reads `MeanReverting` (`0.969`). Multi-timeframe disagreement is normal in crypto—never silently overwrite a `5m` signal with a stale `30m` timestamp without checking `decision_ts`.
 4. **Zero-BBO Discipline:** Every one of the 16 input features in `build_causal_dataset` is derived purely from closed OHLCV candles. Never add live order-book BBO features to a model trained on historical candles unless you have tick-exact historical BBO archives—and even then, our hard architecture rule forbids BBO gating entirely.
@@ -1860,7 +1860,7 @@ Look at the **fail-closed resilience** built into those 25 lines:
 
 1. Why does `DeepTemporalTransformerJEPA v2` use an EMA Target Encoder and VICReg regularization instead of predicting raw future closing prices?
 2. In `prepare_timeframe_samples`, why is `purge_gap = seq_len + max_h` required between the training split and the validation split?
-3. What happens in `load_cached_capability_models()` if the daily Python training script crashes mid-write and leaves a half-written `neural_jepa_capability.json` file on disk?
+3. What happens in `load_cached_capability_models()` if the 90-minute Python training script crashes mid-write and leaves a half-written `neural_jepa_capability.json` file on disk?
 4. Why does `encode()` fuse `0.65 * h[:, -1, :] + 0.35 * h.mean(dim=1)` instead of using only the final token `h[:, -1, :]`?
 
 ---
@@ -2196,7 +2196,7 @@ Similarly, during live execution in `bot.rs`, `evaluate_calibrated_fast_exit` is
 
 1. **Sample Size Starvation on Higher Timeframes:** On `30m` candles, a blind 30% OOS holdout may contain only 70–85 underwater trade samples. With small $N$, precision estimates have wide binomial confidence intervals; abstaining (`enabled: false`) is the mathematically disciplined response rather than forcing a noisy head live.
 2. **Never Gate Profitable Trades:** Notice `if unr >= 0.0 { return (0.0, false); }`. The Fast-Exit Head is strictly a loss-containment mechanism for deteriorating underwater entries—it never truncates a winning trend or interferes with take-profit targets.
-3. **Self-Mutating Parameters Bounded in Rust:** Even though `train_neural_jepa.py` can tune `max_bars_held` per timeframe/direction, Rust enforces `m.max_bars_held.clamp(1, 6)`. A daily retrain can never silently turn the fast-exit head into a permanent hold-time override.
+3. **Self-Mutating Parameters Bounded in Rust:** Even though `train_neural_jepa.py` can tune `max_bars_held` per timeframe/direction, Rust enforces `m.max_bars_held.clamp(1, 6)`. A 90-minute retrain can never silently turn the fast-exit head into a permanent hold-time override.
 4. **Symmetry Across Combined LONG + SHORT:** Because `long` and `short` heads are calibrated independently, one side may be `enabled: true` while the other abstains (`enabled: false`). Crucially, abstaining means *allowing the base strategy to trade normally*—never disabling the LONG or SHORT side of the engine.
 
 ---
@@ -2415,8 +2415,24 @@ impl JepaRegimePlaybook {
         self.entry_for_regime(regime_label)
             .is_some_and(RegimePlaybookEntry::is_stand_down)
     }
+
+    /// Returns `true` if the playbook includes a `complementary_specialist` whose
+    /// `target_regimes` covers `regime_label` (separator- and case-normalized).
+    pub fn has_complementary_specialist_for_regime(&self, regime_label: &str) -> bool {
+        let target = normalize_regime_label(regime_label);
+        if target.is_empty() {
+            return false;
+        }
+        self.complementary_specialist.as_ref().is_some_and(|c| {
+            c.target_regimes
+                .iter()
+                .any(|r| normalize_regime_label(r) == target)
+        })
+    }
 }
 ```
+
+> **Complementary Specialist `STAND_DOWN` Exemption:** Both `paper_bot` (`bot.rs`) and `live_bot` (`live_bot.rs`) check `playbook.has_complementary_specialist_for_regime(regime)` alongside `playbook.is_stand_down(regime)`. If a regime is marked `STAND_DOWN` for the primary specialist *but* the playbook has validated a `complementary_specialist` targeting that regime, the bot exempts that complementary specialist from the `STAND_DOWN` gate so it can trade the regime safely.
 
 `normalize_regime_label` splits camelCase boundaries (`"TrendingUp"` $\rightarrow$ `"trending up"`), replaces `_` and `-` with spaces, and lowercases everything—guaranteeing that `"HighVolChop"`, `"High-Vol Chop"`, and `"high_vol_chop"` always resolve to the exact same playbook entry.
 
@@ -3149,7 +3165,7 @@ Each row stores:
 - **Performance Telemetry:** `net_pnl`, `profit_factor`, `win_rate`, `max_drawdown_pct`, `trade_count`, `score`.
 - **Full Reproducible Spec:** `entry_summary`, `exit_summary`, and `params_json` containing both `long_params`, `short_params`, `long_allocation`, and `short_allocation`.
 
-Two composite indexes—`idx_strategy_library_regime_score (regime, score DESC, updated_at DESC)` and `idx_strategy_library_score (score DESC, updated_at DESC)`—allow the JEPA Regime Playbook to query `best_strategy_for_regime(&db, regime)` or `list_strategies(&db, None, 50)` in sub-millisecond time, feeding complementary specialists into `paper_bot` and `live_bot`.
+Three composite indexes—`idx_strategy_library_regime_score (regime, score DESC, updated_at DESC)`, `idx_strategy_library_score (score DESC, updated_at DESC)`, and `idx_strategy_library_interval (interval_minutes, score DESC, updated_at DESC)`—allow `standalone_backtester` to scale `strategy_library` to **10,000 genuine combined `LONG + SHORT` winners** with continuous 5-day rolling retesting, batched SQLite refreshes, pruning, mutation, and optimization, while prioritizing multi-regime coverage, sample size, and profit over low-drawdown flukes. Both `bot.rs` and `paper_bot.rs` (`/api/library`) use the shared `resolve_strategy_library_db` helper so an empty local SQLite file can never shadow the populated runtime library.
 
 #### Case Study: How `strategy_library` Prevents Regime-Shift Amnesia
 
@@ -3281,13 +3297,13 @@ Two hard invariants are compiled directly into `paper_bot` so no configuration m
 
 ### Worked Scenario 1: Tracing a 1-Candle Hot-Reload End to End
 
-To see how these pieces interlock under live market conditions, trace what happens across a single 15-minute candle close (`14:15:00 UTC`) when the backtester promotes a new combined strategy and the daily JEPA trainer updates its weights on disk.
+To see how these pieces interlock under live market conditions, trace what happens across a single 15-minute candle close (`14:15:00 UTC`) when the backtester promotes a new combined strategy and the 90-minute JEPA trainer updates its weights on disk.
 
 | Timestamp (UTC) | Component | Action & Verification |
 | :--- | :--- | :--- |
 | `14:14:58` | `standalone_backtester` (`:8788`) | Completes a 5-minute staged search pass across `5m`, `15m`, and `30m`. A new combined `15m` candidate passes `< 4.99%` max drawdown, zero liquidation, and positive out-of-sample expectancy. It updates `/results` and `/signal`. |
 | `14:15:00` | Exchange / SQLite Cache | The `14:00–14:15` BTCUSDT 15m candle closes at `$94,210.00`. `tr-data` appends the closed bar to `bars.sqlite3`. |
-| `14:15:02` | `paper_bot` (`:8787`) | Tick wakes up. Checks disk `mtime` on `neural_jepa_capability.json` and `jepa_regime_playbook.json`. Detects a newer `mtime` on `jepa_regime_playbook.json` (updated by the daily trainer); atomically reloads the playbook in memory without restarting. |
+| `14:15:02` | `paper_bot` (`:8787`) | Tick wakes up. Checks disk `mtime` on `neural_jepa_capability.json` and `jepa_regime_playbook.json`. Detects a newer `mtime` on `jepa_regime_playbook.json` (updated by the 90-minute trainer); atomically reloads the playbook in memory without restarting. |
 | `14:15:03` | `paper_bot` (`:8787`) | Polls `http://127.0.0.1:8788/results` and `/signal`. Receives the new combined `15m` strategy payload. |
 | `14:15:03` | Validation Gate | Parses both `long` and `short` `AlternativeGridParams`, runs `validate_for_promotion()`, and confirms `is_dashboard_candidate()` (`campaigns > 0 && trades > 0`). |
 | `14:15:03` | Position-Safe Handoff | Checks if `paper_state.json` currently holds an open position. **Case A (Flat):** Immediately activates the new strategy for the `14:15:00` bar. **Case B (In Position):** Keeps the existing position's exit rules intact until flattened, preventing orphaned positions when strategy parameters change. |
@@ -3614,7 +3630,7 @@ A 24/7 crypto trading engine must assume that networks drop, APIs rate-limit, an
    - `paper_bot --tick-secs 60 --port 8787` — continuous combined `LONG + SHORT` forward validation.
    - `live_bot --tick-secs 60 --port 8789` — start **disarmed** first; verify wallet sync and signals in the Portal before restarting with `--arm-live`.
    - `portal_server --port 8780` — unified 6-tab SSE control plane.
-3. **Daily Neural JEPA Retraining (Zero Downtime):** Let the macOS `LaunchAgent` run `jepa_trainer/train_neural_jepa.py` once daily on Apple Silicon MPS. Because the Rust bots watch `neural_jepa_capability.json` and `jepa_regime_playbook.json` by disk `mtime`, updated weights and regime playbooks hot-reload automatically with **zero downtime** and no process restarts.
+3. **90-Minute Neural JEPA Retraining (Zero Downtime):** Let the macOS `LaunchAgent` (`StartInterval: 5400`) run `jepa_trainer/train_neural_jepa.py` every 90 minutes on Apple Silicon MPS. Because the Rust bots watch `neural_jepa_capability.json` and `jepa_regime_playbook.json` by disk `mtime`, updated weights and regime playbooks hot-reload automatically with **zero downtime** and no process restarts.
 4. **Reconciliation on Restart:** On every startup, `live_bot` syncs its `LiveAccountState` directly from Bybit's REST API (`wallet_balance`, `leverage`, open `position`, and `closed_pnl`) before evaluating any new entry. The bot never assumes it is flat when an exchange position already exists.
 
 ### Zero-Downtime Binary Upgrades & Rollback Procedure
@@ -3707,7 +3723,7 @@ This appendix serves as a quick-reference map to the JEPA Trader monorepo—cove
 
 | Path | Purpose |
 | :--- | :--- |
-| `jepa_trainer/train_neural_jepa.py` | Daily Apple Silicon MPS PyTorch trainer (`DeepTemporalTransformerJEPA v2`, seeded with `torch.manual_seed(42)`). Calibrates Fakeout & 2-Layer MLP Fast-Exit heads on blind 30% OOS splits (`≥ 75–80%` precision, `≤ 10%` FPR, abstain-by-default). |
+| `jepa_trainer/train_neural_jepa.py` | 90-minute Apple Silicon MPS PyTorch trainer (`StartInterval: 5400`, `DeepTemporalTransformerJEPA v2`, seeded with `torch.manual_seed(42)`). Reads real closed Paper/Live trade feedback from `state.sqlite3` (`paper_state` table, with JSON fallback) and calibrates Fakeout & 2-Layer MLP Fast-Exit heads on blind 30% OOS splits (`≥ 75–80%` precision, `≤ 10%` FPR, abstain-by-default). |
 | `scripts/stress_test.py` | 6-step automated pre-flight test suite (`cargo test --workspace`, live endpoint probes, and ephemeral mock-backtester hot-load verification). |
 | `config/neural_jepa_capability.json` | Exported Neural JEPA weights, OOS-calibrated thresholds, and fast-exit parameters (hot-reloaded in Rust via disk `mtime`). |
 | `config/jepa_regime_playbook.json` | Regime-to-specialist routing table and `STAND_DOWN` rules (hot-reloaded in Rust via disk `mtime`). |
@@ -3750,7 +3766,7 @@ By default on macOS, all services share runtime state under:
 
 This appendix documents the three core JSON contracts in `config/`:
 
-1. [`neural_jepa_capability.json`](#b1-neural_jepa_capabilityjson) — Exported daily by `jepa_trainer/train_neural_jepa.py` and hot-reloaded by Rust via disk `mtime`.
+1. [`neural_jepa_capability.json`](#b1-neural_jepa_capabilityjson) — Exported every 90 minutes (`StartInterval: 5400`) by `jepa_trainer/train_neural_jepa.py` and hot-reloaded by Rust via disk `mtime`.
 2. [`jepa_regime_playbook.json`](#b2-jepa_regime_playbookjson) — Generated by the backtester's regime-analytics pass, mapping each JEPA market regime to a combined `LONG + SHORT` specialist or `STAND_DOWN`.
 3. [`paper.template.json`](#b3-papertemplatejson) — The minimal bootstrap template enforcing combined `LONG + SHORT` paper execution.
 
@@ -4033,7 +4049,7 @@ The lower bound of the Wilson score confidence interval for a binomial proportio
 ## JEPA & Machine Learning Terms
 
 **Abstain-by-Default**
-A fail-closed ML deployment principle: if a classifier (such as a `fakeout_model`) cannot prove sufficient OOS precision and low FPR during daily retraining, it exports `enabled: false` and abstains from interfering with deterministic strategy signals.
+A fail-closed ML deployment principle: if a classifier (such as a `fakeout_model`) cannot prove sufficient OOS precision and low FPR during 90-minute retraining, it exports `enabled: false` and abstains from interfering with deterministic strategy signals.
 
 **Fast-Exit Head (`fast_exit_models`)**
 A lightweight 2-layer MLP (`6 -> 16 -> 1`) exported to `neural_jepa_capability.json` and executed deterministically in Rust. Evaluates open positions during their first `max_bars_held` bars and triggers a **reduce-only** early exit when the calibrated probability of a stop-out exceeds `threshold`.
@@ -4045,7 +4061,7 @@ A calibrated logistic entry filter per timeframe and direction (`long`/`short`) 
 A self-supervised representation-learning framework (pioneered by Yann LeCun) that predicts the latent representation of a future market window from a context window in *embedding space*, rather than predicting noisy raw pixel or tick prices. Produces compact, noise-resistant 16-dimensional `latent_vector` embeddings.
 
 **MPS (Metal Performance Shaders)**
-Apple Silicon's GPU acceleration backend for PyTorch. Used by `jepa_trainer/train_neural_jepa.py` for fast daily offline retraining on macOS without requiring cloud GPU instances.
+Apple Silicon's GPU acceleration backend for PyTorch. Used by `jepa_trainer/train_neural_jepa.py` for fast 90-minute offline retraining on macOS without requiring cloud GPU instances.
 
 **Regime Playbook (`jepa_regime_playbook.json`)**
 A versioned JSON artifact mapping the four JEPA market regimes (`Trending Up`, `Trending Down`, `Mean-Reverting`, `High-Vol Chop`) to either a validated combined `LONG + SHORT` specialist (`TRADE`) or a fail-closed pause (`STAND_DOWN`).
@@ -4111,6 +4127,7 @@ A fast/slow exponential moving average pair (e.g., `5` and `12` bars) used as a 
 **Slippage (Fixed 5 bps)**
 The deterministic execution-cost model (`0.0005` or `0.05%` adverse price adjustment on `current_price`) used identically in `standalone_backtester` and `paper_bot` to ensure exact backtest-to-paper parity without BBO dependencies.
 
+
 ---
 
 # Apple Silicon macOS Setup Guide (`bybit-btc-unified`)
@@ -4121,7 +4138,7 @@ This guide reproduces the exact 24/7 Apple Silicon (`arm64`) setup used to run t
 - **`paper_bot` (`:8787`)** — Always-combined `LONG + SHORT`, zero-BBO paper trader
 - **`live_bot` (`:8789`)** — Fail-closed Bybit v5 live runner (**disarmed dry-run by default** unless `--arm-live` is passed)
 - **`portal_server` (`:8780`)** — Unified web dashboard & SSE reverse-proxy
-- **`jepa-trainer`** — Daily Apple Silicon MPS PyTorch `DeepTemporalTransformerJEPA v2` trainer (`StartInterval: 86400`)
+- **`jepa-trainer`** — Apple Silicon MPS PyTorch `DeepTemporalTransformerJEPA v2` trainer (every 90 minutes, `StartInterval: 5400`)
 
 ---
 
@@ -4302,7 +4319,7 @@ cat > "$LA_DIR/com.bybit.unified.portal.plist" <<EOF
 </plist>
 EOF
 
-# 5. Daily Neural JEPA MPS Trainer (every 24h)
+# 5. Neural JEPA MPS Trainer (every 90 minutes)
 cat > "$LA_DIR/com.bybit.unified.jepa-trainer.plist" <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -4316,7 +4333,7 @@ cat > "$LA_DIR/com.bybit.unified.jepa-trainer.plist" <<EOF
   </array>
   <key>WorkingDirectory</key><string>${REPO_DIR}</string>
   <key>RunAtLoad</key><false/>
-  <key>StartInterval</key><integer>86400</integer>
+  <key>StartInterval</key><integer>5400</integer>
   <key>StandardOutPath</key><string>${LOG_DIR}/jepa-trainer.out.log</string>
   <key>StandardErrorPath</key><string>${LOG_DIR}/jepa-trainer.err.log</string>
 </dict>

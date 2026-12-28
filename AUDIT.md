@@ -11,8 +11,8 @@
 ## Domain Checklist
 
 ### 1. Order Execution, Partial Fills & State Desyncs
-- [x] `crates/engine/src/bot.rs` — Hot-load any new backtester `run_id` when flat; stop `tick()` overwriting JEPA regime specialists; clear `candle_history` on interval changes; enforce 3-candle post-exit cooldown; log persistence errors.
-- [x] `crates/engine/src/bin/live_bot.rs` — Guard against exchange-side SL/TP re-entry churn via `last_strategy_qty` (persisted across restarts via atomic writes); enforce 3-candle post-exit cooldown and JEPA fakeout gate; guard non-finite live wallet balance; align trend gates to last completed candle; log audit write failures.
+- [x] `crates/engine/src/bot.rs` — Hot-load any new backtester `run_id` when flat; stop `tick()` overwriting JEPA regime specialists; exempt `complementary_specialist` from `STAND_DOWN` via `has_complementary_specialist_for_regime`; clear `candle_history` on interval changes; enforce 3-candle post-exit cooldown; use shared `resolve_strategy_library_db` to avoid empty local DB shadows; log persistence errors.
+- [x] `crates/engine/src/bin/live_bot.rs` — Guard against exchange-side SL/TP re-entry churn via `last_strategy_qty` (persisted across restarts via atomic writes); enforce 3-candle post-exit cooldown, JEPA fakeout gate, and `complementary_specialist` `STAND_DOWN` exemption parity with `bot.rs`; guard non-finite live wallet balance; align trend gates to last completed candle; log audit write failures.
 - [x] `crates/engine/src/exits.rs` — Fix IEEE-754 `.floor()` lot quantization (`+ 1e-9` epsilon).
 - [x] `crates/engine/src/alternative_grid.rs` — Compute per-entry EMA/ATR in `evaluate_direct_math_signal`; causally latch `smart_breakeven_armed` at bar close (with LONG & SHORT `SmartBreakeven` tests); cumulative `worst_adv` MAE parity.
 - [x] `crates/engine/src/staged_research.rs` — Unblock `micro_mutate_params` and Stage 3 `parameter_only_refinements` on `Long`/`Short` legs.
@@ -34,4 +34,5 @@
 - [x] `crates/core/src/indicators/volume.rs` — `.is_finite()` guards in `vwap_by`, `vwap_bands`, and `cumulative`.
 - [x] `crates/portal/src/main.rs` — Return `502 Bad Gateway` on upstream body read errors; raise `MAX_CONCURRENT_CONNECTIONS` to `128`.
 - [x] `crates/portal/src/portal.html` — Fix `Number.isFinite` chart/tooltip checks, `escapeHtml(dt)`, `fmtTs`, `fmtFracPct`, `Dry-Run CumP / CumL`, and net `% PnL` exit labels.
-- [x] `jepa_trainer/train_neural_jepa.py` — Eliminate post-stopout bar leakage; add 6-bar purge gap for fast-exit & fakeout OOS splits; atomic artifact writes; cross-TF trade filter; seed `torch.manual_seed(42)`.
+- [x] `crates/engine/src/strategy_library.rs` — Scale `strategy_library` to 10,000 genuine combined L+S winners with pruning, continuous 5-day retesting, mutation, and optimization; add `idx_strategy_library_interval` index and batched SQLite refreshes; share `resolve_strategy_library_db` across `bot.rs` and `paper_bot.rs` (`/api/library`).
+- [x] `jepa_trainer/train_neural_jepa.py` — Eliminate post-stopout bar leakage; add 6-bar purge gap for fast-exit & fakeout OOS splits; read real closed Paper/Live trade feedback from `state.sqlite3` (`paper_state` table, with JSON fallback); atomic artifact writes; cross-TF trade filter; seed `torch.manual_seed(42)`.

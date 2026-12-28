@@ -19,8 +19,10 @@
 | - 8x8 Multi-Entry/Exit    |        |   Both, never single-dir) |        | - 95% alloc, 11x leverage |
 |   Stacking + Blind 70/30  |        | - Zero BBO: current_price |        | - 20% daily loss breaker  |
 |   OOS (Log-Calmar*Wilson) |        |   + 5 bps slippage        |        | - Exchange-side SL/TP     |
-| - Hard <4.99% DD & Zero   |        | - 1-candle hot-load from  |        | - Reduce-only exits       |
-|   Liquidation Gates       |        |   :8788 (/results,/signal)|        |   always permitted        |
+| - Hard <4.99% DD & Zero   |        | - 1-candle hot-load from  |        | - 3-candle post-exit      |
+|   Liquidation Gates       |        |   :8788 (/results,/signal)|        |   cooldown & reduce-only  |
+|                           |        | - 3-candle post-exit      |        |   exits always permitted  |
+|                           |        |   cooldown                |        |                           |
 +-------------+-------------+        +-------------+-------------+        +-------------+-------------+
               |                                    |                                    |
               +------------------+-----------------+------------------+-----------------+
@@ -33,13 +35,13 @@
               |                                    |  |    Causal Depth-2 Path Signatures  |
               | - bars.sqlite3                     |  |    + Levy Area + Ridge Regression  |
               |   * OHLCV candles (5m/15m/30m)     |  |                                    |
-              |   * strategy_library (L+S archive) |  | 2. Neural JEPA (train_neural_jepa) |
-              | - jepa_regime_playbook.json        |  |    Daily MPS LaunchAgent           |
+              |   * strategy_library (10k archive) |  | 2. Neural JEPA (train_neural_jepa) |
+              | - jepa_regime_playbook.json        |  |    90m MPS LaunchAgent (5400s)     |
               |   (disk mtime hot-reloaded by bots)|  |    DeepTemporalTransformerJEPA v2  |
               | - neural_jepa_capability.json      |  |    + OOS-Calibrated Fakeout &      |
               |   (disk mtime hot-reloaded by Rust)|  |    2-Layer MLP Fast-Exit Heads     |
-              | - backtester_state.json            |  |    (self-mutating horizon/ATR)     |
-              | - paper_state.json / live_audit    |  |                                    |
+              | - backtester_state.json            |  |    (self-mutating horizon/ATR,     |
+              | - state.sqlite3 / live_audit.jsonl |  |     state.sqlite3 trade feedback)  |
               +------------------------------------+  +------------------------------------+
 ```
 
