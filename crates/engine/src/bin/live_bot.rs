@@ -709,6 +709,26 @@ fn resolve_effective_max_daily_loss_usd(
     }
 }
 
+fn last_strategy_qty_path(config_root: &std::path::Path) -> PathBuf {
+    config_root.join("live_last_entry.json")
+}
+
+fn load_last_strategy_qty(config_root: &std::path::Path) -> Option<(String, f64)> {
+    let raw = std::fs::read_to_string(last_strategy_qty_path(config_root)).ok()?;
+    serde_json::from_str::<(String, f64)>(&raw).ok()
+}
+
+fn save_last_strategy_qty(config_root: &std::path::Path, entry_time: &str, qty: f64) {
+    if entry_time.is_empty() || !qty.is_finite() {
+        return;
+    }
+    if let Ok(json) = serde_json::to_string(&(entry_time, qty))
+        && let Err(e) = std::fs::write(last_strategy_qty_path(config_root), json)
+    {
+        eprintln!("[live_bot] failed to persist live_last_entry.json: {e}");
+    }
+}
+
 async fn sync_and_reconcile_once(
     config_root: &std::path::Path,
     client: &BybitClient,
@@ -759,11 +779,21 @@ async fn sync_and_reconcile_once(
     let mut circuit_tripped = live_state
         .read()
         .is_ok_and(|st| st.circuit_breaker_tripped);
+    let unrealized_loss = match (live_pos, runner.get_snapshot().mark_price) {
+        (Some((is_long, qty, entry_px)), Some(mark))
+            if qty.is_finite() && entry_px.is_finite() && mark.is_finite() && mark > 0.0 =>
+        {
+            let dir = if is_long { 1.0 } else { -1.0 };
+            ((mark - entry_px) * qty * dir).min(0.0)
+        }
+        _ => 0.0,
+    };
     if let Some(dpnl) = daily_pnl_opt {
+        let effective_daily_pnl = dpnl + unrealized_loss;
         if is_armed_now
             && effective_max_daily_loss_usd.is_finite()
             && effective_max_daily_loss_usd > 0.0
-            && dpnl <= -effective_max_daily_loss_usd
+            && effective_daily_pnl <= -effective_max_daily_loss_usd
         {
             circuit_tripped = true;
             if armed.swap(false, Ordering::SeqCst) {
@@ -1038,6 +1068,7 @@ async fn sync_and_reconcile_once(
                         .map(|p| p.entry_time.clone())
                         .unwrap_or_default();
                     if let Ok(mut prev) = last_strategy_qty.write() {
+                        save_last_strategy_qty(config_root, &pos_entry_key, want_qty);
                         *prev = Some((pos_entry_key, want_qty));
                     }
                 }
@@ -1248,6 +1279,7 @@ async fn sync_and_reconcile_once(
                             .map(|p| p.entry_time.clone())
                             .unwrap_or_default();
                         if let Ok(mut prev) = last_strategy_qty.write() {
+                            save_last_strategy_qty(config_root, &pos_entry_key, want_qty);
                             *prev = Some((pos_entry_key, want_qty));
                         }
                     }
@@ -1431,6 +1463,7 @@ async fn sync_and_reconcile_once(
                     };
                     if resize_ok {
                         if let Ok(mut prev) = last_strategy_qty.write() {
+                            save_last_strategy_qty(config_root, &pos_entry_key, want_qty);
                             *prev = Some((pos_entry_key, want_qty));
                         }
                     }
@@ -1851,7 +1884,8 @@ fn main() {
         }),
     );
     let exec_lock = Arc::new(tokio::sync::Mutex::new(()));
-    let last_strategy_qty: Arc<RwLock<Option<(String, f64)>>> = Arc::new(RwLock::new(None));
+    let last_strategy_qty: Arc<RwLock<Option<(String, f64)>>> =
+        Arc::new(RwLock::new(load_last_strategy_qty(&cfg.config_root)));
 
     let runner = PaperTradingRunner::spawn(cfg.config_root.clone(), cfg.tick_secs);
 
