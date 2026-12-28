@@ -4743,6 +4743,7 @@ impl PaperTradingBot {
                             Ok(live_bal) => {
                                 self.paper_balance = live_bal;
                                 self.live_bybit_balance = Some(live_bal);
+                                self.last_live_balance_sync_ts = Some(now_ts);
                             }
                             Err(error) => {
                                 self.live_bybit_balance = None;

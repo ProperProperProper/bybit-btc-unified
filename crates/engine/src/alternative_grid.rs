@@ -2396,11 +2396,13 @@ fn record_exit(
         leverage,
     );
     let proceeds = released + gross - exit_fee;
-    *cash += if reason == "LIQUIDATION" {
+    let clamped_proceeds = if reason == "LIQUIDATION" {
         proceeds.max(0.0)
     } else {
         proceeds
     };
+    let clamped_net = net + (clamped_proceeds - proceeds);
+    *cash += clamped_proceeds;
     trades.push(Trade {
         entry_time: open.entry_ts.to_string(),
         exit_time: ts.to_string(),
@@ -2409,9 +2411,9 @@ fn record_exit(
         qty,
         gross_pnl: gross,
         costs,
-        net_pnl: net,
+        net_pnl: clamped_net,
         return_pct: if released > 0.0 {
-            net / released * 100.0
+            clamped_net / released * 100.0
         } else {
             0.0
         },
@@ -5835,8 +5837,8 @@ mod short_trading_tests {
             bar(3600, 100.0, 101.0, 99.0, 100.0),
             bar(5400, 100.0, 101.0, 99.0, 100.0),
             bar(7200, 100.0, 103.5, 99.5, 103.0),
-            bar(9000, 103.0, 103.5, 98.0, 99.0),
-            bar(10800, 99.0, 108.5, 99.0, 108.0),
+            bar(9000, 103.0, 103.5, 95.0, 96.0),
+            bar(10800, 96.0, 108.5, 96.0, 108.0),
             bar(12600, 108.0, 112.5, 108.0, 112.0),
             bar(14400, 112.0, 116.5, 112.0, 116.0),
             bar(16200, 116.0, 120.5, 115.5, 120.0),

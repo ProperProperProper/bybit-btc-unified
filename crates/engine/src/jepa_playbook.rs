@@ -647,8 +647,9 @@ fn build_playbook_from_tags(
                     0.0
                 };
                 if bar_count >= 24 && swing_pct >= 1.0 {
-                    let dominant = reg_counts
+                    let dominant = JepaRegime::all()
                         .into_iter()
+                        .filter_map(|r| reg_counts.get(&r).copied().map(|c| (r, c)))
                         .max_by_key(|&(_, c)| c)
                         .map(|(r, _)| r.label().to_string())
                         .unwrap_or_else(|| "Mean-Reverting".to_string());

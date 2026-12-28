@@ -722,10 +722,13 @@ fn save_last_strategy_qty(config_root: &std::path::Path, entry_time: &str, qty: 
     if entry_time.is_empty() || !qty.is_finite() {
         return;
     }
-    if let Ok(json) = serde_json::to_string(&(entry_time, qty))
-        && let Err(e) = std::fs::write(last_strategy_qty_path(config_root), json)
-    {
-        eprintln!("[live_bot] failed to persist live_last_entry.json: {e}");
+    if let Ok(json) = serde_json::to_string(&(entry_time, qty)) {
+        let dest = last_strategy_qty_path(config_root);
+        let tmp = dest.with_extension(format!("json.tmp.{}", std::process::id()));
+        if let Err(e) = std::fs::write(&tmp, &json).and_then(|_| std::fs::rename(&tmp, &dest)) {
+            let _ = std::fs::remove_file(&tmp);
+            eprintln!("[live_bot] failed to persist live_last_entry.json: {e}");
+        }
     }
 }
 
