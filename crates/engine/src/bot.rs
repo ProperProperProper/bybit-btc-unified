@@ -105,6 +105,33 @@ fn can_act_on_completed_bar(last_traded_bar_time: Option<i64>, completed_bar_tim
     completed_bar_time > 0 && last_traded_bar_time != Some(completed_bar_time)
 }
 
+/// Returns `true` if `completed_bar_time` falls within the mandatory
+/// `POST_EXIT_COOLDOWN_BARS` (3-candle) post-exit cooldown window after the
+/// most recent closed trade's `exit_time`.
+fn is_in_post_exit_cooldown(
+    last_exit_time: Option<&str>,
+    completed_bar_time: i64,
+    interval_minutes: usize,
+) -> bool {
+    if completed_bar_time <= 0 {
+        return false;
+    }
+    let interval_sec = (interval_minutes.max(1) as i64).saturating_mul(60);
+    let cooldown_sec =
+        interval_sec.saturating_mul(crate::alternative_grid::POST_EXIT_COOLDOWN_BARS as i64);
+    last_exit_time
+        .and_then(|s| {
+            chrono::DateTime::parse_from_rfc3339(s)
+                .map(|dt| dt.timestamp())
+                .ok()
+                .or_else(|| s.parse::<i64>().ok())
+        })
+        .is_some_and(|exit_ts| {
+            let exit_bar_open = (exit_ts / interval_sec) * interval_sec;
+            completed_bar_time < exit_bar_open.saturating_add(cooldown_sec)
+        })
+}
+
 /// Paper-side directional mode for the BTC watchlist presentation.
 ///
 /// The strategy engine remains the authority for signals and orders: this enum
@@ -4671,20 +4698,11 @@ impl PaperTradingBot {
                     }
                 }
                 let bar_time = entry_signal.map(|s| s.bar_time).unwrap_or(0);
-                let interval_sec = (self.active_interval.max(1) as i64) * 60;
-                let in_post_exit_cooldown = self
-                    .trade_history
-                    .last()
-                    .and_then(|t| {
-                        chrono::DateTime::parse_from_rfc3339(&t.exit_time)
-                            .map(|dt| dt.timestamp())
-                            .ok()
-                            .or_else(|| t.exit_time.parse::<i64>().ok())
-                    })
-                    .is_some_and(|exit_ts| {
-                        let exit_bar_open = (exit_ts / interval_sec) * interval_sec;
-                        bar_time > 0 && bar_time < exit_bar_open + interval_sec * 3
-                    });
+                let in_post_exit_cooldown = is_in_post_exit_cooldown(
+                    self.trade_history.last().map(|t| t.exit_time.as_str()),
+                    bar_time,
+                    self.active_interval,
+                );
                 let already_traded_bar = in_post_exit_cooldown
                     || !can_act_on_completed_bar(
                         self.last_traded_bar_time.get(&sym).copied(),
@@ -5513,5 +5531,39 @@ mod uptrend_short_gate_tests {
         assert!(!suppress_long_in_downtrend(&mut up_long, false));
         assert!(up_long.long_signal);
         assert!(up_long.buy_signal);
+    }
+
+    #[test]
+    fn post_exit_cooldown_enforces_three_completed_candles() {
+        let interval_min = 15usize;
+        let bar_sec = (interval_min as i64) * 60; // 900s
+        let exit_bar_open = 1_700_000_400i64; // divisible by 900
+        let exit_mid_bar = exit_bar_open + 123;
+        let exit_str = exit_mid_bar.to_string();
+
+        // No prior exit -> never in cooldown
+        assert!(!is_in_post_exit_cooldown(None, exit_bar_open, interval_min));
+        // Invalid bar_time -> not in cooldown
+        assert!(!is_in_post_exit_cooldown(Some(&exit_str), 0, interval_min));
+        // Same bar, +1 bar, +2 bars -> blocked
+        assert!(is_in_post_exit_cooldown(Some(&exit_str), exit_bar_open, interval_min));
+        assert!(is_in_post_exit_cooldown(Some(&exit_str), exit_bar_open + bar_sec, interval_min));
+        assert!(is_in_post_exit_cooldown(
+            Some(&exit_str),
+            exit_bar_open + bar_sec * 2,
+            interval_min
+        ));
+        // +3 bars -> allowed
+        assert!(!is_in_post_exit_cooldown(
+            Some(&exit_str),
+            exit_bar_open + bar_sec * 3,
+            interval_min
+        ));
+        // RFC3339 format also works
+        let rfc = chrono::DateTime::from_timestamp(exit_mid_bar, 0)
+            .unwrap()
+            .to_rfc3339();
+        assert!(is_in_post_exit_cooldown(Some(&rfc), exit_bar_open + bar_sec * 2, interval_min));
+        assert!(!is_in_post_exit_cooldown(Some(&rfc), exit_bar_open + bar_sec * 3, interval_min));
     }
 }

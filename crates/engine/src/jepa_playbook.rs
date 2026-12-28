@@ -573,10 +573,13 @@ fn build_playbook_from_tags(
     } else {
         100.0
     };
+    let cooldown_secs = (interval_minutes.max(1) as i64)
+        .saturating_mul(60)
+        .saturating_mul(crate::alternative_grid::POST_EXIT_COOLDOWN_BARS as i64);
     let mut equity = starting_capital;
     let mut peak = starting_capital;
     let mut max_dd_pct = 0.0f64;
-    let mut last_exit_ts = i64::MIN;
+    let mut last_exit_ts: Option<i64> = None;
     let mut trade_count = 0usize;
     let mut long_trades = 0usize;
     let mut short_trades = 0usize;
@@ -588,11 +591,14 @@ fn build_playbook_from_tags(
     let mut primary_intervals: Vec<(i64, i64)> = Vec::new();
     let mut accepted_routed: Vec<(i64, i64, f64, bool, String)> = Vec::new();
     for (et, xt, pnl, is_short, reg_label) in routed_trades {
-        if et < last_exit_ts || !pnl.is_finite() {
+        if !pnl.is_finite()
+            || last_exit_ts.is_some_and(|lx| et < lx.saturating_add(cooldown_secs))
+        {
             continue;
         }
-        last_exit_ts = xt.max(et);
-        primary_intervals.push((et, xt.max(et)));
+        let exit_ts = xt.max(et);
+        last_exit_ts = Some(exit_ts);
+        primary_intervals.push((et, exit_ts));
         accepted_routed.push((et, xt, pnl, is_short, reg_label));
     }
 
@@ -677,8 +683,10 @@ fn build_playbook_from_tags(
                 if !t.net_pnl.is_finite() {
                     continue;
                 }
-                // Must not overlap any primary trade.
-                if primary_intervals.iter().any(|&(ps, pe)| et <= pe && xt >= ps) {
+                // Must not overlap any primary trade or violate the post-exit cooldown.
+                if primary_intervals.iter().any(|&(ps, pe)| {
+                    et < pe.saturating_add(cooldown_secs) && ps < xt.saturating_add(cooldown_secs)
+                }) {
                     continue;
                 }
                 // Must fall inside a detected missed-opportunity window.
@@ -744,12 +752,14 @@ fn build_playbook_from_tags(
     // Merge primary + complementary non-overlapping trades chronologically for causal replay.
     accepted_routed.extend(comp_trades_to_merge);
     accepted_routed.sort_by_key(|t| (t.0, t.1));
-    let mut replay_last_exit = i64::MIN;
+    let mut replay_last_exit: Option<i64> = None;
     for (et, xt, pnl, is_short, reg_label) in accepted_routed {
-        if et < replay_last_exit || !pnl.is_finite() {
+        if !pnl.is_finite()
+            || replay_last_exit.is_some_and(|lx| et < lx.saturating_add(cooldown_secs))
+        {
             continue;
         }
-        replay_last_exit = xt.max(et);
+        replay_last_exit = Some(xt.max(et));
         trade_count += 1;
         if is_short {
             short_trades += 1;
@@ -1030,5 +1040,36 @@ mod tests {
             .expect("HighVolChop entry");
         assert_eq!(chop_entry.recommended_action, "STAND_DOWN");
         assert!(chop_entry.specialist.as_ref().unwrap().net_pnl < 0.0);
+    }
+
+    #[test]
+    fn regime_switched_backtest_enforces_three_candle_post_exit_cooldown() {
+        let interval_min = 15usize;
+        let bar_sec = (interval_min as i64) * 60; // 900s
+        let t0 = 1_700_000_400i64;
+        // Build tags every bar from t0 to t0 + 10 * bar_sec
+        let tags: Vec<_> = (0..=10)
+            .map(|k| make_tag(t0 + k * bar_sec, JepaRegime::TrendingUp))
+            .collect();
+        // Trade 1: enters at bar 0, exits at bar 1 (make_trade sets exit = entry + 1800 = bar 2)
+        // Let's construct trades with explicit exit_time:
+        // Trade 1: bar 0 -> bar 1 (accepted)
+        // Trade 2: bar 3 -> bar 4 (only 2 bars after bar 1 exit -> MUST BE REJECTED by 3-bar cooldown)
+        // Trade 3: bar 4 -> bar 5 (3 bars after bar 1 exit -> MUST BE ACCEPTED)
+        let mut tr1 = make_trade(t0, 10.0);
+        tr1.exit_time = (t0 + bar_sec).to_string();
+        let mut tr2 = make_trade(t0 + 3 * bar_sec, 12.0);
+        tr2.exit_time = (t0 + 4 * bar_sec).to_string();
+        let mut tr3 = make_trade(t0 + 4 * bar_sec, 15.0);
+        tr3.exit_time = (t0 + 5 * bar_sec).to_string();
+
+        let report = make_report_with_trades(vec![tr1, tr2, tr3]);
+        let playbook = build_playbook_from_tags(&tags, None, interval_min, &report, &[]);
+        let rsb = playbook
+            .regime_switched_backtest
+            .expect("regime_switched_backtest should be present");
+        // Only tr1 (10.0) and tr3 (15.0) should be accepted; tr2 (12.0) violates the 3-candle cooldown.
+        assert_eq!(rsb.trade_count, 2);
+        assert!((rsb.net_pnl - 25.0).abs() < 1e-6);
     }
 }

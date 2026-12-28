@@ -1445,6 +1445,10 @@ fn run_alternative_grid_replay_range(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Minimum number of completed candles to stay flat after any full position exit
+/// before evaluating a new entry signal.
+pub const POST_EXIT_COOLDOWN_BARS: usize = 3;
+
 fn run_replay_core(
     symbol: &str,
     interval: usize,
@@ -1509,7 +1513,6 @@ fn run_replay_core(
     {
         return Err("funding events contain duplicate timestamps".into());
     }
-    const POST_EXIT_COOLDOWN_BARS: usize = 3;
     let mut funding_index = 0usize;
     let mut funding_pnl = 0.0;
     let mut opportunity_count = 0usize;
@@ -1562,6 +1565,10 @@ fn run_replay_core(
                 &mut events,
             );
         }
+        if had_pos_before_pending && position.is_none() {
+            last_full_exit_bar = Some(i);
+        }
+        let had_pos_after_pending = position.is_some();
         if let Some(open) = position.as_mut() {
             let ctx = match open.direction {
                 TradeDirection::Short => short_ctx.expect("short context must exist"),
@@ -2031,10 +2038,6 @@ fn run_replay_core(
             && i + 1 < score_end
             && last_full_exit_bar.is_none_or(|exit_i| i >= exit_i + POST_EXIT_COOLDOWN_BARS)
         {
-            if had_pos_before_pending {
-                last_full_exit_bar = Some(i);
-                continue;
-            }
             let (veto_long, veto_short) = fakeout_vetoes.get(i).copied().unwrap_or((false, false));
             let long_spacing = if veto_long {
                 None
@@ -2064,6 +2067,9 @@ fn run_replay_core(
                 // Both triggered on the same bar or neither triggered: stay flat.
                 (Some(_), Some(_)) | (None, None) => {}
             }
+        }
+        if had_pos_after_pending && position.is_none() {
+            last_full_exit_bar = Some(i);
         }
         mark_drawdown(
             &mut peak_equity,
