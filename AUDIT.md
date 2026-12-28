@@ -12,13 +12,13 @@
 
 ### 1. Order Execution, Partial Fills & State Desyncs
 - [x] `crates/engine/src/bot.rs` — Hot-load any new backtester `run_id` when flat; stop `tick()` overwriting JEPA regime specialists; clear `candle_history` on interval changes; log persistence errors.
-- [x] `crates/engine/src/bin/live_bot.rs` — Guard against exchange-side SL/TP re-entry churn via `last_strategy_qty`; align trend gates to last completed candle; log audit write failures.
+- [x] `crates/engine/src/bin/live_bot.rs` — Guard against exchange-side SL/TP re-entry churn via `last_strategy_qty` (persisted across restarts); align trend gates to last completed candle; log audit write failures.
 - [x] `crates/engine/src/exits.rs` — Fix IEEE-754 `.floor()` lot quantization (`+ 1e-9` epsilon).
-- [x] `crates/engine/src/alternative_grid.rs` — Compute per-entry EMA/ATR in `evaluate_direct_math_signal`; fix `SmartBreakeven` intrabar lookahead (`prior_peak`); cumulative `worst_adv` MAE parity.
+- [x] `crates/engine/src/alternative_grid.rs` — Compute per-entry EMA/ATR in `evaluate_direct_math_signal`; causally latch `smart_breakeven_armed` at bar close (with LONG & SHORT `SmartBreakeven` tests); cumulative `worst_adv` MAE parity.
 - [x] `crates/engine/src/staged_research.rs` — Unblock `micro_mutate_params` and Stage 3 `parameter_only_refinements` on `Long`/`Short` legs.
 
 ### 2. Risk Controls, Position Sizing & Kill-Switches
-- [x] `crates/engine/src/bin/live_bot.rs` — Clamp live sizing leverage to `ISOLATED_LEVERAGE` (11x); retry `apply_live_protective_stops` 3× with backoff; preserve `circuit_breaker_tripped` across ticks; add `effective_max_daily_loss_usd > 0.0` guard post-flip.
+- [x] `crates/engine/src/bin/live_bot.rs` — Clamp live sizing leverage to `ISOLATED_LEVERAGE` (11x); retry `apply_live_protective_stops` 3× with backoff and disarm on protective-stop failure; preserve `circuit_breaker_tripped` across ticks and include unrealized drawdown in daily loss circuit breaker; add `effective_max_daily_loss_usd > 0.0` guard post-flip.
 - [x] `crates/engine/src/model.rs` — Guard `is_promotion_eligible` with `total_return_pct.is_finite()`.
 - [x] `crates/engine/src/isolated_margin.rs` — Added unit tests for Long/Short liquidation & bankruptcy boundaries and `NaN`/`Inf`/`0.0` input rejection.
 - [x] `crates/engine/src/rust_jepa.rs` — Guard `evaluate_calibrated_fast_exit` against `NaN`/`Inf` inputs; self-mutating `max_bars_held` & `atr_scale` support.
