@@ -5782,4 +5782,89 @@ mod short_trading_tests {
         assert_eq!(a, b);
         assert!(a.0.is_finite() && a.1.is_finite() && a.1 >= 0.0);
     }
+
+    #[test]
+    fn intrabar_stop_loss_enforces_three_candle_post_exit_cooldown() {
+        let long_params = AlternativeGridParams {
+            direction: TradeDirection::Long,
+            allocation: Some(0.50),
+            safety_ema_fast: 5,
+            safety_ema_slow: 12,
+            entries: vec![AlternativeEntry::Breakout {
+                lookback: 4,
+                buffer_pct: 0.0,
+            }],
+            construction: GridConstruction::Percentage { spacing_pct: 0.02 },
+            levels: 1,
+            sizing: TrancheSizing::EqualQuantity,
+            activation: GridActivation::Always,
+            exits: canonical_exit_stack(&[GridExitFamily::Ladder]),
+        };
+        let short_params = AlternativeGridParams {
+            direction: TradeDirection::Short,
+            allocation: Some(0.50),
+            safety_ema_fast: 5,
+            safety_ema_slow: 12,
+            entries: vec![AlternativeEntry::Breakout {
+                lookback: 4,
+                buffer_pct: 0.0,
+            }],
+            construction: GridConstruction::Percentage { spacing_pct: 0.02 },
+            levels: 1,
+            sizing: TrancheSizing::EqualQuantity,
+            activation: GridActivation::Always,
+            exits: canonical_exit_stack(&[GridExitFamily::Ladder]),
+        };
+
+        // Bars 0..=3: flat around 100.
+        // Bar 4 (ts=7200): bullish breakout (close 103 > prior highs 101) -> pending Long entry.
+        // Bar 5 (ts=9000): opens at 103.0 (enters Long), crashes intrabar to low 98.0 -> triggers SL pending full exit.
+        // Bar 6 (ts=10800): executes SL full exit at open (last_full_exit_bar = 6); breakout close 108 -> BLOCKED (i=6 < 6+3).
+        // Bar 7 (ts=12600): bullish breakout (close 112) -> BLOCKED (i=7 < 6+3).
+        // Bar 8 (ts=14400): bullish breakout (close 116) -> BLOCKED (i=8 < 6+3).
+        // Bar 9 (ts=16200): bullish breakout (close 120) -> ALLOWED (i=9 >= 6+3), pending Long entry.
+        // Bar 10 (ts=18000): opens at 120.0 (enters Long), closes at end of data.
+        let candles = vec![
+            bar(0, 100.0, 101.0, 99.0, 100.0),
+            bar(1800, 100.0, 101.0, 99.0, 100.0),
+            bar(3600, 100.0, 101.0, 99.0, 100.0),
+            bar(5400, 100.0, 101.0, 99.0, 100.0),
+            bar(7200, 100.0, 103.5, 99.5, 103.0),
+            bar(9000, 103.0, 103.5, 98.0, 99.0),
+            bar(10800, 99.0, 108.5, 99.0, 108.0),
+            bar(12600, 108.0, 112.5, 108.0, 112.0),
+            bar(14400, 112.0, 116.5, 112.0, 116.0),
+            bar(16200, 116.0, 120.5, 115.5, 120.0),
+            bar(18000, 120.0, 121.0, 119.5, 120.5),
+        ];
+
+        let combined = CombinedLongShortParams {
+            long: long_params,
+            short: short_params,
+            long_allocation: 0.50,
+            short_allocation: 0.50,
+        };
+        let result = run_combined_long_short_replay_range(
+            "BTCUSDT",
+            30,
+            &candles,
+            combined,
+            1_000.0,
+            0.0,
+            0.0,
+            1,
+            candles.len(),
+            Some(&[]),
+        )
+        .expect("combined replay must succeed");
+
+        assert_eq!(
+            result.trades.len(),
+            2,
+            "expected exactly 2 trades (SL exit on bar 6, re-entry signal on bar 9 -> fill on bar 10), got: {:?}",
+            result.trades
+        );
+        assert_eq!(result.trades[0].exit_time, "10800");
+        assert_eq!(result.trades[1].entry_time, "18000");
+    }
 }

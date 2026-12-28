@@ -4703,11 +4703,32 @@ impl PaperTradingBot {
                     bar_time,
                     self.active_interval,
                 );
-                let already_traded_bar = in_post_exit_cooldown
-                    || !can_act_on_completed_bar(
-                        self.last_traded_bar_time.get(&sym).copied(),
+                if in_post_exit_cooldown {
+                    let dir_label = if is_short_mode { "SHORT" } else { "LONG" };
+                    tracing::info!(
+                        symbol = %sym,
+                        direction = dir_label,
                         bar_time,
+                        cooldown_bars = crate::alternative_grid::POST_EXIT_COOLDOWN_BARS,
+                        "BLOCKED_POST_EXIT_COOLDOWN: cancelled pending entry within 3-candle post-exit cooldown"
                     );
+                    self.record_execution_block(
+                        &sym,
+                        dir_label,
+                        "ENTRY",
+                        "POST_EXIT_COOLDOWN",
+                        "BLOCKED_POST_EXIT_COOLDOWN",
+                    );
+                    self.pending_entries.remove(&sym);
+                    if let Err(e) = self.persist_state() {
+                        tracing::warn!(%e, "failed to persist bot state");
+                    }
+                    continue;
+                }
+                let already_traded_bar = !can_act_on_completed_bar(
+                    self.last_traded_bar_time.get(&sym).copied(),
+                    bar_time,
+                );
                 if !self.has_any_open_position()
                     && !already_traded_bar
                     && let Some(sig) = entry_signal
