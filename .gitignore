@@ -12,8 +12,9 @@ __pycache__/
 *.jsonl
 config/latest_backtest_report.json
 config/jepa_regime_playbook.json
+config/paper.json
+config/paper_state.json
+config/live_state.json
+config/live_last_entry.json
+*.tmp
 .env
-
-jepa_trainer/.venv/
-jepa_trainer/__pycache__/
-config/neural_jepa.pt
