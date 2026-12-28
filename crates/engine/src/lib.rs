@@ -105,8 +105,8 @@ pub use storage::{
 };
 pub use strategy_library::{
     MAX_STRATEGY_LIBRARY_ENTRIES, StrategyLibraryEntry, best_strategy_for_regime,
-    init_strategy_library, list_strategies, prune_strategy_library, strategy_library_count,
-    upsert_strategy,
+    init_strategy_library, list_strategies, list_strategies_for_interval, prune_strategy_library,
+    strategy_library_count, upsert_strategies_batch, upsert_strategy,
 };
 
 #[cfg(test)]

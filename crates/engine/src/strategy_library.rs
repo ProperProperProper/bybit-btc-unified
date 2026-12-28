@@ -69,6 +69,8 @@ fn ensure_schema(conn: &Connection) -> Result<()> {
         );
         CREATE INDEX IF NOT EXISTS idx_strategy_library_regime_score
             ON strategy_library (regime, score DESC, updated_at DESC);
+        CREATE INDEX IF NOT EXISTS idx_strategy_library_interval_score
+            ON strategy_library (interval_minutes, score DESC, updated_at DESC);
         CREATE INDEX IF NOT EXISTS idx_strategy_library_score
             ON strategy_library (score DESC, updated_at DESC);",
     )
@@ -146,6 +148,84 @@ pub fn upsert_strategy(db_path: &Path, entry: &StrategyLibraryEntry) -> Result<(
     )
     .with_context(|| format!("upsert strategy '{}' into strategy_library", entry.id))?;
     prune_strategy_library_conn(&conn, MAX_STRATEGY_LIBRARY_ENTRIES)?;
+    Ok(())
+}
+
+/// Inserts or updates a batch of strategies in `strategy_library` within a single SQLite
+/// transaction, pruning once at the end to `MAX_STRATEGY_LIBRARY_ENTRIES`.
+///
+/// Hard Rule: rejects the batch if any entry's `direction` is not `"combined"` (case-insensitive).
+pub fn upsert_strategies_batch(db_path: &Path, entries: &[StrategyLibraryEntry]) -> Result<()> {
+    if entries.is_empty() {
+        return Ok(());
+    }
+    for entry in entries {
+        if !entry.direction.eq_ignore_ascii_case("combined") {
+            bail!(
+                "strategy_library only accepts combined LONG+SHORT strategies (direction='combined'), got '{}'",
+                entry.direction
+            );
+        }
+    }
+
+    let mut conn = open_connection(db_path)?;
+    ensure_schema(&conn)?;
+    let tx = conn.transaction()?;
+    {
+        let mut stmt = tx.prepare(
+            "INSERT INTO strategy_library (
+                id, symbol, interval_minutes, direction, regime,
+                entry_summary, exit_summary, net_pnl, profit_factor, win_rate,
+                max_drawdown_pct, trade_count, score, params_json, source,
+                created_at, updated_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9, ?10,
+                ?11, ?12, ?13, ?14, ?15,
+                ?16, ?17
+            )
+            ON CONFLICT(id) DO UPDATE SET
+                symbol = excluded.symbol,
+                interval_minutes = excluded.interval_minutes,
+                direction = excluded.direction,
+                regime = excluded.regime,
+                entry_summary = excluded.entry_summary,
+                exit_summary = excluded.exit_summary,
+                net_pnl = excluded.net_pnl,
+                profit_factor = excluded.profit_factor,
+                win_rate = excluded.win_rate,
+                max_drawdown_pct = excluded.max_drawdown_pct,
+                trade_count = excluded.trade_count,
+                score = excluded.score,
+                params_json = excluded.params_json,
+                source = excluded.source,
+                updated_at = excluded.updated_at",
+        )?;
+        for entry in entries {
+            stmt.execute(params![
+                entry.id,
+                entry.symbol,
+                entry.interval_minutes,
+                "combined",
+                entry.regime,
+                entry.entry_summary,
+                entry.exit_summary,
+                entry.net_pnl,
+                entry.profit_factor,
+                entry.win_rate,
+                entry.max_drawdown_pct,
+                entry.trade_count as i64,
+                entry.score,
+                entry.params_json,
+                entry.source,
+                entry.created_at,
+                entry.updated_at,
+            ])
+            .with_context(|| format!("batch upsert strategy '{}' into strategy_library", entry.id))?;
+        }
+    }
+    prune_strategy_library_conn(&tx, MAX_STRATEGY_LIBRARY_ENTRIES)?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -250,6 +330,34 @@ pub fn list_strategies(
         }
     }
 
+    Ok(entries)
+}
+
+/// Lists combined strategies for a specific `interval_minutes` ordered by `score DESC, updated_at DESC`.
+pub fn list_strategies_for_interval(
+    db_path: &Path,
+    interval_minutes: u32,
+    limit: usize,
+) -> Result<Vec<StrategyLibraryEntry>> {
+    let conn = open_connection(db_path)?;
+    ensure_schema(&conn)?;
+
+    let limit_i64 = limit.max(1) as i64;
+    let mut stmt = conn.prepare(
+        "SELECT id, symbol, interval_minutes, direction, regime,
+                entry_summary, exit_summary, net_pnl, profit_factor, win_rate,
+                max_drawdown_pct, trade_count, score, params_json, source,
+                created_at, updated_at
+         FROM strategy_library
+         WHERE LOWER(direction) = 'combined' AND interval_minutes = ?1
+         ORDER BY score DESC, updated_at DESC
+         LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![interval_minutes, limit_i64], row_to_entry)?;
+    let mut entries = Vec::new();
+    for row in rows {
+        entries.push(row?);
+    }
     Ok(entries)
 }
 
@@ -435,6 +543,40 @@ mod tests {
         let deleted_all = prune_strategy_library(&db, 0).unwrap();
         assert_eq!(deleted_all, 4);
         assert_eq!(strategy_library_count(&db), 0);
+
+        let _ = std::fs::remove_file(&db);
+    }
+
+    #[test]
+    fn test_batch_upsert_and_list_strategies_for_interval() {
+        let db = temp_db_path("batch_interval");
+        init_strategy_library(&db).unwrap();
+
+        let mut batch = Vec::new();
+        for i in 0..25 {
+            let mut e = sample_entry(&format!("m30-{i}"), "combined", "Trending Up", 100.0 + i as f64);
+            e.interval_minutes = 30;
+            batch.push(e);
+        }
+        let mut m5 = sample_entry("m5-best", "combined", "Trending Up", 2.5);
+        m5.interval_minutes = 5;
+        batch.push(m5);
+
+        upsert_strategies_batch(&db, &batch).unwrap();
+        assert_eq!(strategy_library_count(&db), 26);
+
+        let m5_list = list_strategies_for_interval(&db, 5, 10).unwrap();
+        assert_eq!(m5_list.len(), 1);
+        assert_eq!(m5_list[0].id, "m5-best");
+
+        let m30_list = list_strategies_for_interval(&db, 30, 3).unwrap();
+        assert_eq!(m30_list.len(), 3);
+        assert_eq!(m30_list[0].id, "m30-24");
+
+        // Rejects batch containing non-combined direction without partial writes
+        let bad = vec![sample_entry("bad-long", "long", "All", 999.0)];
+        assert!(upsert_strategies_batch(&db, &bad).is_err());
+        assert_eq!(strategy_library_count(&db), 26);
 
         let _ = std::fs::remove_file(&db);
     }

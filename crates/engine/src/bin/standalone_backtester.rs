@@ -433,7 +433,9 @@ fn load_best_archived_seed_for_interval(
     db: &Path,
     interval_minutes: usize,
 ) -> Option<tr_engine::AlternativeGridParams> {
-    let entries = tr_engine::strategy_library::list_strategies(db, None, 200).ok()?;
+    let entries =
+        tr_engine::strategy_library::list_strategies_for_interval(db, interval_minutes as u32, 50)
+            .ok()?;
     for entry in entries {
         if !entry.direction.eq_ignore_ascii_case("combined")
             || entry.interval_minutes as usize != interval_minutes
@@ -468,9 +470,9 @@ fn retest_and_compete_archived_strategies(
     report: &mut StagedResearchReport,
 ) -> Vec<LibraryCandidate> {
     let mut library_candidates = Vec::new();
-    let Ok(entries) = tr_engine::strategy_library::list_strategies(
+    let Ok(entries) = tr_engine::strategy_library::list_strategies_for_interval(
         db,
-        None,
+        interval_minutes as u32,
         tr_engine::MAX_STRATEGY_LIBRARY_ENTRIES,
     ) else {
         return library_candidates;
@@ -478,6 +480,7 @@ fn retest_and_compete_archived_strategies(
     let score_start = report.config.warmup_start.min(candles.len());
     let score_end = candles.len();
     let mut best_score = score_combined_report(report, candles).map(|m| m.0);
+    let mut refreshed_entries: Vec<tr_engine::StrategyLibraryEntry> = Vec::new();
     let mut optimization_pool: Vec<(
         f64,
         f64,
@@ -553,12 +556,7 @@ fn retest_and_compete_archived_strategies(
             refreshed.trade_count = tc;
             refreshed.score = fresh_score;
             refreshed.updated_at = chrono::Utc::now().to_rfc3339();
-            if let Err(e) = tr_engine::upsert_strategy(db, &refreshed) {
-                eprintln!(
-                    "[backtester] failed to refresh archived strategy {}: {e}",
-                    entry.id
-                );
-            }
+            refreshed_entries.push(refreshed.clone());
             if has_both_long_and_short_legs(&res)
                 && let Some(cand_metrics) =
                     score_combined_result(&res, candles, report.config.warmup_start)
@@ -601,6 +599,16 @@ fn retest_and_compete_archived_strategies(
                 library_candidates.push((entry.id, long_p, short_p, res.trades));
             }
         }
+    }
+
+    if !refreshed_entries.is_empty()
+        && let Err(e) = tr_engine::upsert_strategies_batch(db, &refreshed_entries)
+    {
+        eprintln!(
+            "[backtester] failed to batch-refresh {} archived {}m strategies: {e}",
+            refreshed_entries.len(),
+            interval_minutes,
+        );
     }
 
     // Mutate & optimize the top archived genuine winners via fine_tune_combined_winner
@@ -2138,6 +2146,21 @@ mod tests {
         assert_eq!(seed_15.levels, 6);
 
         assert!(load_best_archived_seed_for_interval(&db_path, 5).is_none());
+
+        // Regression test: even when >200 higher-scoring 30m entries exist, 5m seed is still found.
+        let mut batch = Vec::new();
+        for i in 0..250 {
+            batch.push(make_entry(&format!("m30-bulk-{i}"), 30, 50.0 + i as f64, &high_p));
+        }
+        let mut m5_p = tr_engine::AlternativeGridParams::default();
+        m5_p.levels = 5;
+        m5_p.direction = tr_engine::TradeDirection::Long;
+        batch.push(make_entry("m5-valid", 5, 1.5, &m5_p));
+        tr_engine::upsert_strategies_batch(&db_path, &batch).unwrap();
+
+        let seed_5 = load_best_archived_seed_for_interval(&db_path, 5).unwrap();
+        assert_eq!(seed_5.levels, 5);
+        assert_eq!(seed_5.direction, tr_engine::TradeDirection::Combined);
 
         let _ = std::fs::remove_file(&db_path);
         let _ = std::fs::remove_dir_all(&dir);
