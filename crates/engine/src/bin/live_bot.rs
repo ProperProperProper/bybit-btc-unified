@@ -255,13 +255,21 @@ fn sync_strategy_from_paper_root(live_root: &std::path::Path) {
     }
 }
 
+fn last_completed_chart_candle(
+    candles: &[tr_engine::runner::ChartCandle],
+) -> Option<&tr_engine::runner::ChartCandle> {
+    if candles.len() >= 2 {
+        candles.get(candles.len() - 2)
+    } else {
+        candles.last()
+    }
+}
+
 /// Defense-in-depth uptrend detector for `live_bot`: returns `true` if either
-/// the latest chart candle satisfies `is_uptrend(close, ema_fast, ema_slow)` OR
+/// the latest completed chart candle satisfies `is_uptrend(close, ema_fast, ema_slow)` OR
 /// the JEPA regime label indicates an uptrend/bullish regime.
 fn snapshot_is_uptrend(snap: &tr_engine::BotSnapshot) -> bool {
-    let ema_uptrend = snap
-        .chart_candles
-        .last()
+    let ema_uptrend = last_completed_chart_candle(&snap.chart_candles)
         .and_then(|c| Some((c.close, c.ema_fast?, c.ema_slow?)))
         .is_some_and(|(close, ef, es)| tr_engine::is_uptrend(close, ef, es));
     let jepa_uptrend = snap
@@ -286,9 +294,7 @@ fn should_block_opening_short(
 /// the latest chart candle satisfies `is_downtrend(close, ema_fast, ema_slow)` OR
 /// the JEPA regime label indicates a downtrend/bearish regime.
 fn snapshot_is_downtrend(snap: &tr_engine::BotSnapshot) -> bool {
-    let ema_downtrend = snap
-        .chart_candles
-        .last()
+    let ema_downtrend = last_completed_chart_candle(&snap.chart_candles)
         .and_then(|c| Some((c.close, c.ema_fast?, c.ema_slow?)))
         .is_some_and(|(close, ef, es)| tr_engine::is_downtrend(close, ef, es));
     let jepa_downtrend = snap

@@ -952,21 +952,21 @@ impl BybitClient {
             .ok_or_else(|| {
                 anyhow::anyhow!("Bybit wallet-balance response missing account entry")
             })?;
-        if let Some(avail) = acct["totalAvailableBalance"]
+        if let Some(wallet) = acct["totalWalletBalance"]
             .as_str()
             .and_then(|s| s.parse::<f64>().ok())
-            .filter(|v| v.is_finite() && *v > 0.0)
+            .filter(|v| v.is_finite() && *v >= 0.0)
         {
-            return Ok(avail);
+            return Ok(wallet);
         }
-        let raw = acct["totalWalletBalance"].as_str().ok_or_else(|| {
+        let raw = acct["totalAvailableBalance"].as_str().ok_or_else(|| {
             anyhow::anyhow!("Bybit wallet-balance response missing totalWalletBalance")
         })?;
         let balance: f64 = raw
             .parse()
-            .context("invalid totalWalletBalance from Bybit")?;
+            .context("invalid totalAvailableBalance from Bybit")?;
         if !balance.is_finite() || balance < 0.0 {
-            bail!("invalid Bybit totalWalletBalance: {balance}");
+            bail!("invalid Bybit totalAvailableBalance: {balance}");
         }
         Ok(balance)
     }

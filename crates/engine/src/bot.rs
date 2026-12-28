@@ -2441,7 +2441,11 @@ impl PaperTradingBot {
         save_symbol_strategy(&self.config_root, &config)?;
 
         if tr_data::normalize_bybit_symbol(&self.active_symbol) == bybit_sym {
+            let prev_interval = self.active_interval;
             self.active_interval = config.interval;
+            if self.active_interval != prev_interval {
+                self.candle_history.remove(&self.active_symbol);
+            }
             self.active_params = params;
             self.last_strategy_promotion_ts = Some(chrono::Utc::now().timestamp());
             self.sync_active_projections();

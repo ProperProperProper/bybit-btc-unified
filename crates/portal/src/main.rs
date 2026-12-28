@@ -11,7 +11,7 @@ use tokio::net::{TcpListener, TcpStream};
 
 const PORTAL_HTML: &str = include_str!("portal.html");
 const MAX_REQUEST_BYTES: usize = 4 * 1024 * 1024;
-const MAX_CONCURRENT_CONNECTIONS: usize = 32;
+const MAX_CONCURRENT_CONNECTIONS: usize = 128;
 
 #[derive(Clone)]
 struct Config {
