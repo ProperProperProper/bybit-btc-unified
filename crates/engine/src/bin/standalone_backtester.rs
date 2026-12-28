@@ -851,6 +851,67 @@ fn start(state: Arc<Mutex<AppState>>, db: PathBuf) {
                             score_end,
                             None,
                         ) {
+                            // Always refresh archived strategy metrics & score in SQLite
+                            // on the latest 5-day candle window so rankings never go stale.
+                            let fresh_net_pnl: f64 = res.trades.iter().map(|t| t.net_pnl).sum();
+                            let fresh_gp: f64 = res
+                                .trades
+                                .iter()
+                                .filter(|t| t.net_pnl > 0.0)
+                                .map(|t| t.net_pnl)
+                                .sum();
+                            let fresh_gl: f64 = res
+                                .trades
+                                .iter()
+                                .filter(|t| t.net_pnl < 0.0)
+                                .map(|t| t.net_pnl.abs())
+                                .sum();
+                            let fresh_pf = if fresh_gl > 1e-9 {
+                                fresh_gp / fresh_gl
+                            } else if fresh_gp > 0.0 {
+                                99.0
+                            } else {
+                                0.0
+                            };
+                            let tc = res.total_trades.max(res.trades.len());
+                            let n_f = tc as f64;
+                            let fresh_score = if tr_engine::is_promotion_eligible(&res)
+                                && res.total_return_pct.is_finite()
+                                && res.win_rate.is_finite()
+                            {
+                                let dd = if res.max_drawdown.is_finite() {
+                                    res.max_drawdown.max(5.0)
+                                } else {
+                                    100.0
+                                };
+                                (res.total_return_pct / dd)
+                                    * (n_f / (n_f + 10.0))
+                                    * (res.win_rate / 100.0).clamp(0.0, 1.0)
+                            } else {
+                                0.0
+                            };
+                            let mut refreshed = entry.clone();
+                            refreshed.net_pnl = fresh_net_pnl;
+                            refreshed.profit_factor = fresh_pf;
+                            refreshed.win_rate = if res.win_rate.is_finite() {
+                                res.win_rate
+                            } else {
+                                0.0
+                            };
+                            refreshed.max_drawdown_pct = if res.max_drawdown.is_finite() {
+                                res.max_drawdown
+                            } else {
+                                100.0
+                            };
+                            refreshed.trade_count = tc;
+                            refreshed.score = fresh_score;
+                            refreshed.updated_at = chrono::Utc::now().to_rfc3339();
+                            if let Err(e) = tr_engine::upsert_strategy(&db, &refreshed) {
+                                eprintln!(
+                                    "[backtester] failed to refresh archived strategy {}: {e}",
+                                    entry.id
+                                );
+                            }
                             if !res.trades.is_empty() {
                                 library_candidates.push((entry.id, long_p, short_p, res.trades));
                             }
