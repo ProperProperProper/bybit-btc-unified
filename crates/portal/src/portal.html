@@ -1810,9 +1810,8 @@ async function loadLive() {
   const displayWallet = isLive
     ? (typeof la.wallet_balance === 'number' ? la.wallet_balance : null)
     : (typeof d.paper_balance === 'number' ? d.paper_balance : (typeof la.wallet_balance === 'number' ? la.wallet_balance : null));
-  const dryRunPnl = (typeof d.paper_balance === 'number' && typeof d.total_super_balance === 'number')
-    ? (d.paper_balance - d.total_super_balance)
-    : 0;
+  const liveTrades = Array.isArray(d.trade_history) ? d.trade_history : [];
+  const dryRunPnl = liveTrades.reduce((acc, t) => acc + (Number(t.net_pnl) || 0), 0);
   const displayPnl = isLive ? Number(la.daily_realized_pnl ?? 0) : dryRunPnl;
   const maxLossUsd = isLive
     ? (la.max_daily_loss_usd > 0 ? la.max_daily_loss_usd : (displayWallet !== null ? displayWallet * 0.2 : null))
