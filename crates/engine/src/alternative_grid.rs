@@ -786,6 +786,7 @@ struct OpenPosition {
     peak_close: f64,
     hold_bars: usize,
     ratchet_stop: Option<f64>,
+    smart_breakeven_armed: bool,
 }
 
 /// A causal fill/state transition emitted by the alternative-grid replay.
@@ -1727,27 +1728,39 @@ fn run_replay_core(
                         .and_then(|values| values.get(i - 1))
                         .copied()
                         .unwrap_or(0.0);
-                    if is_short {
-                        if prior_atr <= 0.0
-                            || prior_peak > open.entry_price - arm_atr_multiple * prior_atr
-                        {
-                            return false;
-                        }
+                    let armed_before_bar = open.smart_breakeven_armed
+                        || (prior_atr > 0.0
+                            && if is_short {
+                                prior_peak <= open.entry_price - arm_atr_multiple * prior_atr
+                            } else {
+                                prior_peak >= open.entry_price + arm_atr_multiple * prior_atr
+                            });
+                    let hit = if !armed_before_bar || prior_atr <= 0.0 {
+                        false
+                    } else if is_short {
                         let breakeven_stop = (open.entry_price
                             * (1.0 - 2.0 * fee_rate - 2.0 * slip - 0.0002))
                             .min(open.entry_price - lock_atr_multiple * prior_atr);
                         candles[i].high >= breakeven_stop || candles[i].close >= breakeven_stop
                     } else {
-                        if prior_atr <= 0.0
-                            || prior_peak < open.entry_price + arm_atr_multiple * prior_atr
-                        {
-                            return false;
-                        }
                         let breakeven_stop = (open.entry_price
                             * (1.0 + 2.0 * fee_rate + 2.0 * slip + 0.0002))
                             .max(open.entry_price + lock_atr_multiple * prior_atr);
                         candles[i].low <= breakeven_stop || candles[i].close <= breakeven_stop
+                    };
+                    // Causally latch arming at bar close for subsequent bars so a strong
+                    // breakout bar's ATR expansion cannot un-arm SmartBreakeven on the next bar.
+                    if !open.smart_breakeven_armed
+                        && prior_atr > 0.0
+                        && if is_short {
+                            open.peak_close <= open.entry_price - arm_atr_multiple * prior_atr
+                        } else {
+                            open.peak_close >= open.entry_price + arm_atr_multiple * prior_atr
+                        }
+                    {
+                        open.smart_breakeven_armed = true;
                     }
+                    hit
                 }
                 _ => false,
             });
@@ -2231,6 +2244,7 @@ fn execute_pending(
                 peak_close: fill,
                 hold_bars: 0,
                 ratchet_stop: None,
+                smart_breakeven_armed: false,
             });
             events.push(AlternativeGridEvent {
                 timestamp: ts,
@@ -4133,6 +4147,7 @@ mod tests {
             peak_close: 100.0,
             hold_bars: 0,
             ratchet_stop: None,
+            smart_breakeven_armed: false,
         };
         let first = tranche_qty(TrancheSizing::EqualDollar, &position, 0, false);
         let second = tranche_qty(TrancheSizing::EqualDollar, &position, 1, false);
@@ -4220,6 +4235,7 @@ mod tests {
             peak_close: 100.0,
             hold_bars: 0,
             ratchet_stop: None,
+            smart_breakeven_armed: false,
         });
         let mut cash = 0.0;
         let mut engine = PaperOrderEngine::default();
@@ -4342,6 +4358,7 @@ mod tests {
                 peak_close: entry,
                 hold_bars: 0,
                 ratchet_stop: None,
+                smart_breakeven_armed: false,
             }),
             92.0,
             leverage,
@@ -4845,6 +4862,7 @@ mod tests {
             peak_close: 102.0,
             hold_bars: 1,
             ratchet_stop: None,
+            smart_breakeven_armed: false,
         });
         let mut engine = PaperOrderEngine::default();
         let mut trades = Vec::new();
@@ -5022,7 +5040,7 @@ mod tests {
             lookback: 5,
             buffer_pct: 0.0,
         }];
-        params.construction = GridConstruction::Percentage { spacing_pct: 0.05 };
+        params.construction = GridConstruction::Percentage { spacing_pct: 0.09 };
         params.levels = 1;
         params.exits = canonical_exit_stack(&[GridExitFamily::SmartBreakeven {
             atr_period: 3,
