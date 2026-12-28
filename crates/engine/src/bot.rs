@@ -964,7 +964,16 @@ impl PaperTradingBot {
             return None;
         }
         if playbook.is_stand_down(regime) {
-            Some(regime.to_string())
+            let has_complementary = playbook.complementary_specialist.as_ref().is_some_and(|c| {
+                c.target_regimes
+                    .iter()
+                    .any(|r| crate::jepa_playbook::normalize_regime_label(r) == crate::jepa_playbook::normalize_regime_label(regime))
+            });
+            if has_complementary {
+                None
+            } else {
+                Some(regime.to_string())
+            }
         } else {
             None
         }
@@ -1076,7 +1085,9 @@ impl PaperTradingBot {
             }
         }
         let local_db = runtime_dir(&self.config_root).join("bars.sqlite3");
-        let db_path = if local_db.exists() {
+        let db_path = if local_db.exists()
+            && crate::strategy_library::strategy_library_count(&local_db) > 0
+        {
             local_db
         } else {
             tr_data::runtime_dir().join("bars.sqlite3")

@@ -756,8 +756,26 @@ def _clip(v: float, lo: float, hi: float) -> float:
 
 
 def load_real_trade_feedback(runtime_dir: Path) -> list[dict]:
-    """Load real closed Paper/Live trades so JEPA learns directly from actual stops and winners."""
+    """Load real closed Paper/Live trades from SQLite state.sqlite3 (and JSON fallback)
+    so JEPA learns directly from actual stops and winners.
+    """
     trades: list[dict] = []
+    for db_path in (runtime_dir / "state.sqlite3", runtime_dir / "live_bot" / "state.sqlite3"):
+        if not db_path.exists():
+            continue
+        try:
+            conn = sqlite3.connect(str(db_path))
+            try:
+                rows = conn.execute("SELECT payload FROM paper_state").fetchall()
+                for (payload,) in rows:
+                    data = json.loads(payload)
+                    hist = data.get("trade_history") or []
+                    if isinstance(hist, list):
+                        trades.extend(t for t in hist if isinstance(t, dict))
+            finally:
+                conn.close()
+        except Exception:
+            continue
     for name in ("paper_state.json", "live_state.json"):
         p = runtime_dir / name
         if not p.exists():
